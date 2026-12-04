@@ -409,6 +409,8 @@ The route (WI-129) adds its own refusals:
 | 409 | `ambiguous_project` | For a thread: more than one project of the workspace has the git remote. |
 | 409 | `already_imported` | A thread (of any kind) has the same `source.app` and `source_id` as a session of the workspace. |
 | 413 | `too_large` | The body is larger than `api.max_import_bytes`. The message gives the limit in bytes and the names of the setting and the environment variable (`PERRY_API_MAX_IMPORT_BYTES`). |
+| 409 | `runner_too_old` | A request with `replace=unchanged` found a session to check, and the runner does not know the replace operations. The route changed nothing. Recreate the workspace container. |
+| 400 | (replace) | The value of the query parameter `replace` is not `unchanged`. |
 | 501 | `runner_outdated` | The runner is too old to install session files, or to install a fork that refers to an attachment of its parent in the copied part (the runner command `commit_linked`). Recreate the workspace container. |
 
 The usual codes for a missing right (403, 404), an archived workspace (409) and a runner that is not available (503, 504) also apply. The route never makes a workspace or a project.
@@ -435,9 +437,72 @@ The tests of this repository check that the schema and the Rust rules agree on a
 4. Flatten delegate and side chat trees to one level under a `root` or a `fork`.
 5. Write session files as pi version 3: one linear chain, 8 hex entry ids, complete assistant messages, a `session_info` with the title.
 6. Copy the lines of the parent for a fork or a side chat. Do not rewrite them.
+6a. Keep the `id` and the `type` of each entry the same for the same source data, in each export. Only a `compaction` entry can be new or different. A replace (section 10) matches the entries of an installed session with the entries of the new file by `id` and `type`. A writer that makes new ids for old data stops all replaces.
 7. Cut large tool results and replace large images or missing files with a short text note. Add a line to `warnings` for each such change.
 8. Check the manifest with `import-format.schema.json`, and the whole bundle with the fixtures as examples. Tell the user that a bundle holds full transcripts and can hold secrets.
 
-## 10. Versions
+## 10. Replace mode
+
+A writer can improve the file of a thread that Perry imported before. For example, it adds checkpoint digests (`compaction` entries). A second import of the same thread gives 409 `already_imported`. The replace mode gives the thread the new file and keeps the session.
+
+### 10.1 The request
+
+`POST /workspaces/{ws}/imports?replace=unchanged`
+
+- Without `replace`, the route works as before.
+- The only value is `unchanged`. Any other value gives 400.
+- The body is the same bundle as in section 2. The validator checks it as always.
+
+The route finds an earlier session of each thread by `source.app` and `source_id` (section 6). A thread without an earlier session is imported as in section 6. This includes a thread that is new in a tree that has other threads that were imported before.
+
+### 10.2 When a session is replaced
+
+A session S is **unchanged** when all of these are true:
+
+- Each entry in the current session file of S, except a `compaction` entry, has an entry with the same `id` and the same `type` in the new file of the thread.
+- S has no live pi process (its status is `stopped` or `error`), and no prompt is in flight.
+- S has the same kind as the thread (`root`, `delegate`, `side_chat` or `fork`), and the same parent session. A root has no parent. For a fork, the parent is the session that it was forked from.
+
+The unit of a replace is a thread that has no parent, with all threads below it in the bundle (children, forks and their children). The route replaces a unit only when all sessions of the unit that exist are unchanged. If one session is not, the route skips the whole unit. A skip is not an error. The route does not import a new thread of a skipped unit, and it adds a warning for it.
+
+The route checks the sessions of all units before it changes one. The check of the file is also made again at the moment of the replace.
+
+### 10.3 What a replace does
+
+For each session in a unit that is replaced:
+
+- The session file takes the new content, in one atomic step. The file keeps its name and its pi session id. A reader sees the old file or the new file, never a part of one. A request that fails in the middle leaves each session with its old file or its new file.
+- The header and the references to attachments are rewritten as for a new import (section 6). The attachments of the new bundle are stored in a new directory. The old attachments stay, because other sessions can name them.
+- The title and the original times (`created_at`, `updated_at`) and the stored `source` get the new values.
+
+These stay as they are: the session id, `imported_from`, the row, the worktree and the directory, the archive state, the links to other sessions and the messages of linked workspaces. A session that Perry made from S (a fork or a side chat that a user made in Perry) is not in the bundle. It keeps its own file.
+
+### 10.4 The answer
+
+The answer of a request with `replace=unchanged` has the fields of section 6 and these fields:
+
+| Field | Meaning |
+|---|---|
+| `replaced` | A list of `{ "key": <thread key>, "session_id": <id> }` for each session that got the new file. |
+| `skipped` | A list of `{ "key": <thread key>, "session_id": <id>, "reason": <code> }` for each existing session that the route did not replace. |
+
+`sessions` lists only the sessions that the route made new. The status is 201 when the route made a session, and else 200.
+
+The reason codes:
+
+| Code | Meaning |
+|---|---|
+| `changed_since_import` | The current file has an entry that the new file does not have. |
+| `session_active` | The session has a live pi process, or a prompt is in flight. |
+| `kind_changed` | The session has another kind than the thread. |
+| `parent_changed` | The session has another parent session than the thread. |
+
+A session that fails a rule gets its own code. The other existing sessions of the same unit get the code of the first session that fails, in the order of the manifest.
+
+### 10.5 Old runners
+
+A runner that does not know the replace operations cannot check a session. The route then gives 409 `runner_too_old` and changes nothing. A request that has no session to check does not need the new operations.
+
+## 11. Versions
 
 The format name has the version: `perry-import-v1`. A change that breaks a v1 reader gets a new name (`perry-import-v2`). Perry can read more than one version. A writer must write the name of the version that it follows.
