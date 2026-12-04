@@ -24,8 +24,10 @@
 //! the linked threads and the parents of linked side chats, all in the workspace of the session.
 //! The linked targets in other workspaces are not in this list. The read of such a target goes
 //! through `linked_read` (WI-146), which checks the workspace link, the archive states and the
-//! `View` right at each read. The model cannot add to it. Who may read: the link was checked against the view right of the
-//! user who sent the prompt. Later readers of the same session use the same links.
+//! `View` right at each read. Since WI-151 the set no longer limits a read or a search: any
+//! session of the own workspace can be read by its id, and the server checks the `View` right
+//! of the user of the last prompt (`linked_read`). The set is now the list of related threads
+//! (list mode, and the live read of a related thread by the runner).
 
 use std::collections::HashSet;
 

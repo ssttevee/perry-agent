@@ -1,6 +1,6 @@
 # WI-151: read_thread reads and searches all sessions of the own workspace
 
-- Status: todo
+- Status: done
 - Wave: 48
 - Depends on: 146, 147
 - Path: `crates/perry-server` (the readable set and the checks of `read_thread`, `api/linked_read.rs`, `RunnerRequest::ReadableThreads`), `crates/perry-runner` (the read checks of the thread routes), `docker/runner/pi/perry/threads.ts` (the tool text), `docs/design.md` section 9.2.3
@@ -24,3 +24,16 @@ Implement section 9.6 of `docs/design-v9.md`. Today the own-workspace reads and 
 - `scripts/check-all.sh` passes on Linux, macOS and Windows.
 
 ## Log
+
+- Server (`api/linked_read.rs`): `ReadLinkedThread` accepts a session of the own workspace (no link and no archive check; `View` of the user of the last prompt, then the rate limit). The own search uses `workspace_files` like a linked workspace, without the asking session. `named_thread` accepts any own session. `thread.relation` is `workspace` for an own session.
+- Runner: no code change. It already sends an id outside its list to the server. Only comments changed. `ReadableThreads` is unchanged (list mode, old runners).
+- Tool text (`threads.ts`) and its test: list mode says that any session can be read by id and that search finds sessions.
+- Docs: `docs/design.md` section 9.2.3 and `docs/design-v9.md` sections 9.5 and 9.6.
+- Tests: three new server tests (own search, unrelated and archived read, user without `View`), one changed test, one changed node test. `scripts/check-all.sh` passed on macOS. I did not run Linux or Windows (the task said not to use other machines).
+- Codex plan: used, except one point. Codex said that the runner must send reads of related threads to the server too. I did not do this (see the open decision in section 9.6).
+- Codex review: two low findings (stale text in section 9.5 and a comment in `threads.ts`). Both fixed.
+
+## Follow-ups
+
+- Open decision: a related thread of the own workspace is read live by the runner without a new `View` check. To close it, the runner must send every read to the server and lose the live read of a running thread.
+- Linux and Windows runs of `scripts/check-all.sh` are open.

@@ -43,7 +43,9 @@ test("list mode calls /threads and names the relations", async () => {
   assert.match(text, /p-1: "Main" \(parent, main, idle\)/);
   assert.match(text, /l-1: "Linked" \(linked by the user, side_chat, stopped, archived\)/);
   assert.match(text, /lp-1: .*parent of a linked side chat/);
-  assert.match(formatList({ threads: [] }), /No other thread/);
+  assert.match(text, /any session of this workspace by its id/);
+  assert.match(text, /Search .* finds sessions/);
+  assert.match(formatList({ threads: [] }), /No thread is related.*any session of this workspace/);
 });
 
 test("read mode passes the thread and the paging, and the page has the thread", async () => {
