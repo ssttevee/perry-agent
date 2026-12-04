@@ -79,6 +79,8 @@ The user decided: add a replace mode to the import. A thread that was imported b
 
 - `main` at `0837810c`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
 - Live check (dev.16): the replace of the Fabrum threads replaced 87 sessions and skipped one unit of 78 sessions as `changed_since_import`. The cause: pi wrote `thinking_level_change` and `model_change` entries into the root file when the user opened it and forked from it. Fix by the orchestrator: the check also ignores these two types (`REPLACEABLE_TYPES` in the runner). The section 10 rule in `docs/import-format.md` names them.
+- `main` at `7f219374`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS: `cargo test` and `cargo clippy` of `perry-runner` ok.
+- Live check (dev.17): the replace of the Fabrum threads replaced all 165 sessions; the long root file has 3 digests. The replace of the large Perry thread replaced 471 sessions and imported 68 new threads of the same T3 thread; the main file has 30 digests.
 
 ## Follow-ups
 
