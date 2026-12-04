@@ -1,10 +1,10 @@
 # WI-165: SSH keys: clients and the password dialog
 
-- Status: todo
+- Status: in-progress
 - Wave: 56
 - Depends on: 164 (API contract)
 - Path: `crates/perry-client-core`, `ui/perry-ui` (three settings pages and the password dialog), `ui/fixture`
-- Branch: –
+- Branch: `ssttevee/ssh-keys-ui`
 
 ## Goal
 
