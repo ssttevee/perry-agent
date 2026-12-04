@@ -91,7 +91,7 @@ impl Db {
 
     /// Update a schedule. A `None` field keeps its value.
     pub async fn update_schedule(&self, id: &str, u: UpdateSchedule) -> Result<Schedule> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if let Some(Some(project_id)) = &u.project_id {
             let ok: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM projects p JOIN schedules s ON s.workspace_id = p.workspace_id
@@ -191,7 +191,7 @@ impl Db {
         expected_next_run_at: &str,
         new_next_run_at: Option<&str>,
     ) -> Result<Option<ScheduleRun>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let done = sqlx::query(
             "UPDATE schedules SET next_run_at = ?
              WHERE id = ? AND enabled = 1 AND next_run_at = ?",
@@ -262,7 +262,7 @@ impl Db {
     /// Update a run. A `None` field keeps its value. A new `session_id` must belong to the
     /// same workspace as the schedule, and the session must not link to another run.
     pub async fn update_schedule_run(&self, id: &str, u: UpdateScheduleRun) -> Result<ScheduleRun> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if let Some(Some(session_id)) = &u.session_id {
             let linked_run: Option<Option<String>> =
                 sqlx::query_scalar("SELECT schedule_run_id FROM sessions WHERE id = ?")
@@ -383,7 +383,7 @@ impl Db {
         schedule_id: &str,
         c: SchedulePlanCommit,
     ) -> Result<Option<PlanCommitted>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let done = sqlx::query(
             "UPDATE schedules SET next_run_at = ?, queued_at = ?, revision = revision + 1
              WHERE id = ? AND revision = ? AND next_run_at IS ? AND queued_at IS ?
@@ -449,7 +449,7 @@ impl Db {
         planned_at: &str,
         claimed_by: &str,
     ) -> Result<Option<ScheduleRun>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let done = sqlx::query(
             "UPDATE schedules SET revision = revision + 1
              WHERE id = ? AND (overlap = 'parallel' OR NOT EXISTS

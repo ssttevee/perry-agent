@@ -91,7 +91,7 @@ impl Db {
     }
 
     async fn insert_session(&self, new: NewSession, import: Option<NewImport>) -> Result<Session> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let workspace_id = new.workspace_id.clone();
         match &new.project_id {
             Some(project_id) => {
@@ -256,7 +256,7 @@ impl Db {
         &self,
         new: NewDelegateSession,
     ) -> Result<(Session, bool)> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let existing: Option<Session> =
             sqlx::query_as("SELECT * FROM sessions WHERE delegate_key = ?")
                 .bind(&new.delegate_key)
@@ -319,7 +319,7 @@ impl Db {
         &self,
         new: NewSideChatSession,
     ) -> Result<(Session, bool)> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         if let Some(key) = &new.client_request_id {
             let existing: Option<Session> = sqlx::query_as(
                 "SELECT * FROM sessions WHERE created_by = ? AND client_request_id = ?",
@@ -493,7 +493,7 @@ impl Db {
     /// newest prompt. The state is `pending` when the workspace setting `auto_continue` is on
     /// and the last continue is older than [`CONTINUE_GAP_SECS`]. Else it is `manual`.
     pub async fn record_interruption(&self, id: &str, reason: &str) -> Result<Option<Session>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let row: Option<Session> =
             sqlx::query_as("SELECT * FROM sessions WHERE id = ? AND archived_at IS NULL")
                 .bind(id)
@@ -656,7 +656,7 @@ impl Db {
         session_id: &str,
         run_id: Option<&str>,
     ) -> Result<Session> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let (workspace_id, project_id): (String, Option<String>) =
             sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
                 .bind(session_id)
@@ -762,7 +762,7 @@ impl Db {
         kind: PromptKind,
         text: &str,
     ) -> Result<SessionPrompt> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let now = now();
         let prompt = sqlx::query_as(
             "INSERT INTO session_prompts (id, session_id, user_id, kind, text, sent_at)

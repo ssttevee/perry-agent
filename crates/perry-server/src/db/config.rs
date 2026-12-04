@@ -43,7 +43,7 @@ impl Db {
     ) -> Result<ConfigFile> {
         // One transaction: the counter update takes the write lock first, so the revisions of
         // two writers are in the order of the writes.
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let next: i64 = sqlx::query_scalar(
             "UPDATE revision_counter SET value = value + 1 WHERE id = 1 RETURNING value",
         )
@@ -201,7 +201,7 @@ impl Db {
         name: &str,
         value: &[u8],
     ) -> Result<SecretMeta> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         Self::check_secret_owner(&mut tx, scope, owner_id).await?;
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT id FROM secrets WHERE scope = ? AND owner_id IS ? AND name = ?",
