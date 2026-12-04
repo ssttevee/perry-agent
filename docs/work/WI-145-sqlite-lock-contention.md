@@ -46,7 +46,7 @@ A second try of the same upload worked. So two problems exist:
 
 ### What I did
 
-- Added `Db::begin_write` (`db/mod.rs`). It calls `pool.begin_with("BEGIN IMMEDIATE")`. All 27 former `pool.begin()` call sites in `db/` use it now. No `pool.begin()` call remains.
+- Added `Db::begin_write` (`db/mod.rs`). It calls `pool.begin_with("BEGIN IMMEDIATE")`. All 24 former `pool.begin()` call sites in `db/` use it now. No `pool.begin()` call remains.
 - Raised the busy timeout from 5 s to 30 s (`BUSY_TIMEOUT` in `db/mod.rs`). A write is a few statements, so a wait is normally a few milliseconds. A failed write in the middle of an import is worse than a late write, because the route must undo its work. A wait near 30 s shows a bug, and the `slow statement` log shows it.
 - Checked the other long writers. The executor heartbeat (`touch_executor`) and `touch_user` are single statements. The scheduler claim has a short transaction. None holds a transaction over an `await` on a runner call.
 - Added tests in `db/tests.rs` with a file database in a temporary folder:
