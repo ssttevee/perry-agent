@@ -1385,7 +1385,7 @@ async fn a_change_of_the_workspace_links_sends_workspace_links_changed_to_both_w
     for ws in [&mut in_a, &mut in_b] {
         assert!(matches!(
             ws.next().await,
-            ServerMsg::WorkspaceUpdated { .. }
+            ServerMsg::WorkspaceLinksChanged { .. }
         ));
     }
     let id = link["id"].as_str().unwrap();
@@ -1396,7 +1396,7 @@ async fn a_change_of_the_workspace_links_sends_workspace_links_changed_to_both_w
     for ws in [&mut in_a, &mut in_b] {
         assert!(matches!(
             ws.next().await,
-            ServerMsg::WorkspaceUpdated { .. }
+            ServerMsg::WorkspaceLinksChanged { .. }
         ));
     }
 }
