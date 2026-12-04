@@ -3244,6 +3244,33 @@ fn workspace_link_runner_messages() {
         },
         json!({"type": "message_delivered", "status": "idle", "session": WS2}),
     );
+    // WI-158: an agent action. The runner adds the session. A request without `args` decodes.
+    check(
+        RunnerRequest::AgentAction {
+            session_id: SESSION.parse().unwrap(),
+            tool: "perry_session".into(),
+            action: "list".into(),
+            args: json!({"limit": 5}),
+        },
+        json!({"type": "agent_action", "session_id": SESSION, "tool": "perry_session",
+            "action": "list", "args": {"limit": 5}}),
+    );
+    let parsed: RunnerRequest = serde_json::from_value(json!({"type": "agent_action",
+        "session_id": SESSION, "tool": "perry_session", "action": "list"}))
+    .unwrap();
+    assert!(matches!(
+        parsed,
+        RunnerRequest::AgentAction {
+            args: serde_json::Value::Null,
+            ..
+        }
+    ));
+    check(
+        RunnerResponse::AgentActionResult {
+            result: json!({"ok": true}),
+        },
+        json!({"type": "agent_action_result", "result": {"ok": true}}),
+    );
     check(
         RunnerResponse::LinkedSessions {
             workspaces: vec![LinkedWorkspaceSessions {

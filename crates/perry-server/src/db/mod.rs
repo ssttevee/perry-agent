@@ -22,6 +22,7 @@
 //! - The module does not depend on `perry-protocol`. WI-010 maps these types to the protocol.
 
 mod access;
+mod agent_actions;
 mod attachments;
 mod config;
 mod crypto;
@@ -49,6 +50,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 pub use access::{Action, role_allows};
+pub use agent_actions::{AgentActionRow, NewAgentAction};
 pub use crypto::SecretsKey;
 pub use enums::*;
 pub use env_settings::{EnvList, EnvRow};
