@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use perry_protocol::workspace_links::LinkedWorkspace;
-use perry_protocol::{Session, WorkspaceId};
+use perry_protocol::{Project, Session, WorkspaceId};
 
 use crate::ids::ServerId;
 use crate::store::{Change, ClientStore, Inner};
@@ -27,6 +27,9 @@ use crate::{Error, Result};
 pub struct LinkedGroup {
     pub workspace: LinkedWorkspace,
     pub sessions: Vec<Session>,
+    /// The projects of the workspace, for the project names of the sessions. Empty when the
+    /// user cannot list them.
+    pub projects: Vec<Project>,
 }
 
 /// The groups of one workspace and the number of the newest load.
@@ -60,10 +63,15 @@ impl Inner {
         let mut groups = Vec::new();
         for link in links {
             match api.sessions(link.workspace.id).await {
-                Ok(sessions) => groups.push(LinkedGroup {
-                    workspace: link.workspace,
-                    sessions,
-                }),
+                Ok(sessions) => {
+                    // The names are a help only: a failure gives no names.
+                    let projects = api.projects(link.workspace.id).await.unwrap_or_default();
+                    groups.push(LinkedGroup {
+                        workspace: link.workspace,
+                        sessions,
+                        projects,
+                    });
+                }
                 Err(Error::Api {
                     status: 403 | 404, ..
                 }) => {}

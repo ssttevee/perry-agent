@@ -158,7 +158,16 @@ pub fn thread_groups(
                     && !skip.contains(&x.id)
                     && x.trigger != SessionTrigger::Delegate
             })
-            .map(|x| option_of(x, projects, Some(&g.workspace), now_ms))
+            .map(|x| {
+                let own;
+                let list: &[Project] = if g.projects.is_empty() {
+                    projects
+                } else {
+                    own = g.projects.as_slice();
+                    own
+                };
+                option_of(x, list, Some(&g.workspace), now_ms)
+            })
             .collect();
         let options = finish(out, query);
         if !options.is_empty() {
@@ -264,6 +273,7 @@ mod tests {
         LinkedGroup {
             workspace: fabrum(),
             sessions,
+            projects: vec![project(9, 7, "widgets")],
         }
     }
 
@@ -325,6 +335,30 @@ mod tests {
         assert!(
             thread_groups(&snap, &linked, ServerId(1), sid_ws(1), None, &[], "zzz", 0).is_empty()
         );
+    }
+
+    #[test]
+    fn the_search_finds_a_linked_thread_by_the_project_of_its_workspace() {
+        let snap = two_servers();
+        let linked = [group(vec![session(
+            40,
+            7,
+            9,
+            "idle",
+            "2026-03-01T00:00:00Z",
+        )])];
+        let groups = thread_groups(
+            &snap,
+            &linked,
+            ServerId(1),
+            sid_ws(1),
+            None,
+            &[],
+            "widgets",
+            0,
+        );
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].options[0].project.as_deref(), Some("widgets"));
     }
 
     #[test]

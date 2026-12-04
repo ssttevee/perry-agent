@@ -39,7 +39,7 @@ What I did not do:
 
 - `Session.links` has no chip view in the UI today (only the transcript row). I changed that row only.
 - A click on a chip in the draft does nothing (a draft is not a session).
-- The picker shows no project name for a linked thread when the client has no project list of that workspace.
+- The project names of a linked workspace load best effort. A user who cannot list the projects gets no names for that group.
 - No change in server, runner or extension code (WI-147 and WI-146).
 
 Decisions:
@@ -51,4 +51,4 @@ Decisions:
 ## Follow-ups
 
 - WI-147: fill `workspace_id` and `workspace_name` in `Session.links` and in `perry_thread_links` for a target in another workspace, and answer 400 `not_linked`.
-- The picker could load the project names of a linked workspace.
+- Open decision: add a view of `Session.links` (for example in the session header), and let a chip in the draft open a thread. Both were out of scope here.
