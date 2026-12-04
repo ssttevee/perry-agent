@@ -39,9 +39,7 @@ use super::error::{ApiErr, ApiResult};
 use super::mapping;
 use super::runner::RunnerError;
 use super::state::AppState;
-use super::workspace_links::{
-    acting_user, matches_filter, private_owner, sender_of, user_label,
-};
+use super::workspace_links::{acting_user, matches_filter, private_owner, sender_of, user_label};
 use crate::db::{self, Action};
 
 /// The reads and searches that one session can make in one window.

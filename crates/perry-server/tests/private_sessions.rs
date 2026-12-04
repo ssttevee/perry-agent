@@ -270,7 +270,11 @@ async fn another_user_and_an_admin_get_404_on_every_route_of_a_private_session()
     let sid = h.session(&h.owner, &h.project_a, true).await;
     let routes: Vec<(Method, String, Option<Value>)> = vec![
         (Method::GET, format!("/sessions/{sid}"), None),
-        (Method::PATCH, format!("/sessions/{sid}"), Some(json!({"title": "x"}))),
+        (
+            Method::PATCH,
+            format!("/sessions/{sid}"),
+            Some(json!({"title": "x"})),
+        ),
         (Method::DELETE, format!("/sessions/{sid}"), None),
         (Method::GET, format!("/sessions/{sid}/entries"), None),
         (Method::GET, format!("/sessions/{sid}/prompts"), None),
@@ -281,19 +285,43 @@ async fn another_user_and_an_admin_get_404_on_every_route_of_a_private_session()
         ),
         (Method::POST, format!("/sessions/{sid}/abort"), None),
         (Method::POST, format!("/sessions/{sid}/continue"), None),
-        (Method::POST, format!("/sessions/{sid}/model"), Some(json!({"provider": "p", "model_id": "m"}))),
-        (Method::POST, format!("/sessions/{sid}/compact"), Some(json!({}))),
+        (
+            Method::POST,
+            format!("/sessions/{sid}/model"),
+            Some(json!({"provider": "p", "model_id": "m"})),
+        ),
+        (
+            Method::POST,
+            format!("/sessions/{sid}/compact"),
+            Some(json!({})),
+        ),
         (Method::GET, format!("/sessions/{sid}/stats"), None),
         (Method::GET, format!("/sessions/{sid}/files"), None),
         (Method::GET, format!("/sessions/{sid}/changes"), None),
-        (Method::GET, format!("/sessions/{sid}/worktree-status"), None),
+        (
+            Method::GET,
+            format!("/sessions/{sid}/worktree-status"),
+            None,
+        ),
         (Method::GET, format!("/sessions/{sid}/panel-tabs"), None),
         (Method::GET, format!("/sessions/{sid}/terminals"), None),
         (Method::GET, format!("/sessions/{sid}/children"), None),
         (Method::GET, format!("/sessions/{sid}/delegates"), None),
-        (Method::PUT, format!("/sessions/{sid}/marks"), Some(json!({"seen": true}))),
-        (Method::POST, format!("/sessions/{sid}/side-chats"), Some(json!({}))),
-        (Method::POST, format!("/sessions/{sid}/fork"), Some(json!({"entry_id": "e1"}))),
+        (
+            Method::PUT,
+            format!("/sessions/{sid}/marks"),
+            Some(json!({"seen": true})),
+        ),
+        (
+            Method::POST,
+            format!("/sessions/{sid}/side-chats"),
+            Some(json!({})),
+        ),
+        (
+            Method::POST,
+            format!("/sessions/{sid}/fork"),
+            Some(json!({"entry_id": "e1"})),
+        ),
     ];
     for who in [&h.ann, &h.root] {
         for (method, path, body) in &routes {
@@ -303,7 +331,12 @@ async fn another_user_and_an_admin_get_404_on_every_route_of_a_private_session()
     }
     // The owner still has it.
     let (st, _) = h
-        .call(&h.owner, Method::GET, &format!("/sessions/{sid}/children"), None)
+        .call(
+            &h.owner,
+            Method::GET,
+            &format!("/sessions/{sid}/children"),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     // And nothing changed.
@@ -344,7 +377,9 @@ async fn subscriptions_and_events_do_not_show_a_private_session() {
     let ws = h.wid(&h.a);
     let mut owner_conn = h.state.hub.register(h.owner.clone());
     let mut ann_conn = h.state.hub.register(h.ann.clone());
-    h.state.hub.subscribe(owner_conn.id, Topic::Workspace(ws), ws);
+    h.state
+        .hub
+        .subscribe(owner_conn.id, Topic::Workspace(ws), ws);
     h.state.hub.subscribe(ann_conn.id, Topic::Workspace(ws), ws);
     let private = h.session(&h.owner, &h.project_a, true).await;
     let shared = h.session(&h.owner, &h.project_a, false).await;
@@ -467,7 +502,12 @@ async fn children_of_a_private_session_are_private_with_the_same_owner() {
     }
     // The owner lists the children; a shared parent shows its children to everybody.
     let (_, v) = h
-        .call(&h.owner, Method::GET, &format!("/sessions/{parent}/children"), None)
+        .call(
+            &h.owner,
+            Method::GET,
+            &format!("/sessions/{parent}/children"),
+            None,
+        )
         .await;
     assert_eq!(v["items"].as_array().unwrap().len(), 2, "{v}");
 }
@@ -491,13 +531,23 @@ async fn the_owner_can_make_a_private_session_shared_and_the_children_follow() {
     let path = format!("/sessions/{parent}");
     // Another user cannot do it: the session is not found.
     let (st, _) = h
-        .call(&h.ann, Method::PATCH, &path, Some(json!({"private": false})))
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &path,
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(h.row(&parent).await.private);
     // The owner can.
     let (st, v) = h
-        .call(&h.owner, Method::PATCH, &path, Some(json!({"private": false})))
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &path,
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert!(v["session"].get("private").is_none(), "{v}");
@@ -507,7 +557,12 @@ async fn the_owner_can_make_a_private_session_shared_and_the_children_follow() {
     assert_eq!(st, StatusCode::OK);
     // The way back is not possible.
     let (st, v) = h
-        .call(&h.owner, Method::PATCH, &path, Some(json!({"private": true})))
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &path,
+            Some(json!({"private": true})),
+        )
         .await;
     assert_eq!(st, StatusCode::CONFLICT, "{v}");
     assert_eq!(v["code"], "private_final");
@@ -541,9 +596,8 @@ async fn an_admin_can_delete_a_private_session_only_with_force() {
 #[tokio::test]
 async fn a_private_schedule_is_visible_to_its_owner_and_makes_private_sessions() {
     let h = H::new().await;
-    let schedule = h
-        .db
-        .create_schedule(NewSchedule {
+    let schedule =
+        h.db.create_schedule(NewSchedule {
             workspace_id: h.a.clone(),
             project_id: Some(h.project_a.clone()),
             name: "Nightly".into(),
@@ -587,12 +641,19 @@ async fn a_private_schedule_is_visible_to_its_owner_and_makes_private_sessions()
         .call(&h.owner, Method::POST, &format!("{one}/run"), None)
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    let session_id = v["run"]["session_id"].as_str().expect("the run has a session");
+    let session_id = v["run"]["session_id"]
+        .as_str()
+        .expect("the run has a session");
     let row = h.row(session_id).await;
     assert!(row.private);
     assert_eq!(row.created_by, h.owner);
     let (st, _) = h
-        .call(&h.ann, Method::GET, &format!("/sessions/{session_id}"), None)
+        .call(
+            &h.ann,
+            Method::GET,
+            &format!("/sessions/{session_id}"),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
@@ -825,7 +886,10 @@ async fn a_shared_session_cannot_read_search_list_or_message_a_private_session()
     assert_eq!(error_code(&found), "not_found");
     // A broad search skips it: the runner of B gets only the shared file.
     let broad = h.search(&h.a, &shared_a, Some("beta"), None).await;
-    assert!(matches!(broad, RunnerResponse::ThreadSearch { .. }), "{broad:?}");
+    assert!(
+        matches!(broad, RunnerResponse::ThreadSearch { .. }),
+        "{broad:?}"
+    );
     // The list of the linked sessions.
     let listed = h.list_linked(&h.a, &shared_a).await;
     assert!(listed.contains(&shared_b));
@@ -969,4 +1033,32 @@ async fn the_readable_set_of_a_session_leaves_out_a_private_thread() {
     assert!(!listed(&source).await.contains(&private));
     // A shared session is in the readable set of nobody here, and the private one lists it.
     let _ = shared;
+}
+
+#[tokio::test]
+async fn a_user_without_the_right_gets_404_not_403_for_a_private_session() {
+    let h = H::new().await;
+    let sid = h.session(&h.owner, &h.project_a, true).await;
+    let shared = h.session(&h.owner, &h.project_a, false).await;
+    let viewer = make_user(&h.db, "viewer", false).await;
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/workspaces/{}/members", h.a),
+            Some(json!({"user_id": viewer, "role": "viewer"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let abort = |id: &str| format!("/sessions/{id}/abort");
+    // A write on a shared session needs the editor role: 403. The same call on a private
+    // session must not show that it exists: 404, as for a missing session.
+    let (st, _) = h.call(&viewer, Method::POST, &abort(&shared), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = h.call(&viewer, Method::POST, &abort(&sid), None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = h
+        .call(&viewer, Method::DELETE, &format!("/sessions/{sid}"), None)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
 }

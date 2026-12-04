@@ -474,9 +474,8 @@ impl Db {
     /// The filter has the same meaning as for [`Db::list_sessions`] (`viewer` names the user
     /// whose own sessions do not count; `limit` and `offset` are ignored).
     pub async fn count_hidden_private(&self, filter: &SessionFilter, viewer: &str) -> Result<u64> {
-        let mut q = QueryBuilder::new(
-            "SELECT COUNT(*) FROM sessions WHERE private = 1 AND created_by <> ",
-        );
+        let mut q =
+            QueryBuilder::new("SELECT COUNT(*) FROM sessions WHERE private = 1 AND created_by <> ");
         q.push_bind(viewer.to_owned());
         if let Some(v) = &filter.workspace_id {
             q.push(" AND workspace_id = ").push_bind(v.clone());

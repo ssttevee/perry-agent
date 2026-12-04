@@ -313,17 +313,13 @@ impl AppState {
         action: Action,
         write: bool,
     ) -> ApiResult<(db::Session, db::Workspace)> {
-        let (session, workspace) = self
-            .session_access_any(user, session_id, action, write)
-            .await?;
-        if !session.visible_to(&user.user_id) {
-            return Err(ApiErr::not_found("session"));
-        }
-        Ok((session, workspace))
+        self.session_access_inner(user, session_id, action, write, false)
+            .await
     }
 
-    /// Like [`AppState::session_access`], but without the visibility rule. Only the forced
-    /// delete of an admin uses it, and it checks the rule itself.
+    /// Like [`AppState::session_access`], but an instance admin also gets a private session of
+    /// another user. Only the forced delete uses it, and it checks the rest itself. Other
+    /// users get 404 as before.
     pub(super) async fn session_access_any(
         &self,
         user: &AuthenticatedUser,
@@ -331,11 +327,29 @@ impl AppState {
         action: Action,
         write: bool,
     ) -> ApiResult<(db::Session, db::Workspace)> {
+        self.session_access_inner(user, session_id, action, write, user.is_admin)
+            .await
+    }
+
+    async fn session_access_inner(
+        &self,
+        user: &AuthenticatedUser,
+        session_id: &str,
+        action: Action,
+        write: bool,
+        skip_visibility: bool,
+    ) -> ApiResult<(db::Session, db::Workspace)> {
         let session = self
             .db
             .get_session(session_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("session"))?;
+        // The visibility rule comes before the right in the workspace. A user who lacks the
+        // right gets 404 for a private session, as for a session that does not exist, and not
+        // 403, which would show that the session exists.
+        if !skip_visibility && !session.visible_to(&user.user_id) {
+            return Err(ApiErr::not_found("session"));
+        }
         let workspace = if write {
             self.authorize_write(user, &session.workspace_id, action)
                 .await
@@ -365,7 +379,8 @@ impl AppState {
             .get_schedule(schedule_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("schedule"))?;
-        // A private schedule is visible only to its owner (design v10 section 2.2).
+        // A private schedule is visible only to its owner (design v10 section 2.2). The rule
+        // comes before the right in the workspace, so the answer is 404 for every other user.
         if schedule.private && schedule.created_by != user.user_id {
             return Err(ApiErr::not_found("schedule"));
         }

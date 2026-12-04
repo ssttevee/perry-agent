@@ -233,7 +233,10 @@ fn private_session_flag() {
     }
     let mut with_flag = test_session_json();
     with_flag["private"] = json!(true);
-    assert_eq!(serde_json::from_value::<Old>(with_flag).unwrap().id, SESSION);
+    assert_eq!(
+        serde_json::from_value::<Old>(with_flag).unwrap().id,
+        SESSION
+    );
 }
 
 #[test]

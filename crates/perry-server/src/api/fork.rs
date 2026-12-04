@@ -86,7 +86,14 @@ pub async fn fork(
     // different sources do not pick the same number.
     static TITLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let title_guard = TITLE_LOCK.lock().await;
-    let title = match unique_title(&st, &source, &user.user_id, fork_title(source.title.as_deref())).await {
+    let title = match unique_title(
+        &st,
+        &source,
+        &user.user_id,
+        fork_title(source.title.as_deref()),
+    )
+    .await
+    {
         Ok(title) => title,
         Err(err) => {
             undo_place(&st, ws, &place).await;
