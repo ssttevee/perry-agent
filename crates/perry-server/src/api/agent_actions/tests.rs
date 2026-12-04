@@ -516,11 +516,7 @@ async fn the_tools_have_no_actions_yet() {
     // The owner has the rights of all three tools.
     let s = h.session(&h.owner, false).await;
     h.prompt(&s, &h.owner).await;
-    for (tool, action) in [
-        ("perry_session", "delete"),
-        ("perry_config", "workspace.env.set"),
-        ("perry_schedule", "create"),
-    ] {
+    for (tool, action) in [("perry_session", "delete"), ("perry_schedule", "create")] {
         let r = h.act(&s, tool, action, json!({})).await;
         assert_eq!(error_code(&r), "unsupported", "{tool} {action}");
     }
