@@ -180,6 +180,8 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-140](WI-140-provider-without-key.md) | A provider without a key has no models in pi | 45 | 139 | done |
 | [WI-141](WI-141-discover-models.md) | Discover the models of a custom provider | 46 | 140 | done |
 | [WI-142](WI-142-discovered-model-metadata.md) | Metadata of discovered models from the pi catalog | 46 | 141 | done |
+| [WI-143](WI-143-workspace-links-server.md) | Workspace links: server, runner and tools | 47 | – | todo |
+| [WI-144](WI-144-workspace-links-ui.md) | Workspace links: settings page and message label | 47 | – | todo |
 
 ## Backlog (not yet in a wave)
 
