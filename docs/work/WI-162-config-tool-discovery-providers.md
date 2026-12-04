@@ -1,10 +1,10 @@
 # WI-162: perry_config manages the discovery providers
 
-- Status: todo
+- Status: in-progress
 - Wave: 54
 - Depends on: 160
 - Path: `crates/perry-server/src/api/agent_actions/config.rs`, the `CONFIG` block of `agent_actions/levels.rs`, `docker/runner/pi/perry/config-tool.ts` and its test, `docs/design-v10.md` section 7.4
-- Branch: –
+- Branch: `ssttevee/config-tool-discovery`
 
 ## Goal
 
