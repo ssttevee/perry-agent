@@ -185,11 +185,7 @@ pub(crate) async fn begin_delivery(
         return Ok(None);
     }
     let delivery_id = db::new_id();
-    let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
-    let previous = st
-        .db
-        .put_links(session_id, &ids, user_id, &delivery_id)
-        .await?;
+    // Read the workspace names before the rows change, so a failed read leaves nothing behind.
     let mut links = Vec::with_capacity(targets.len());
     for t in targets {
         let (workspace_id, workspace_name) = workspace_of(st, &session.workspace_id, t).await?;
@@ -201,6 +197,11 @@ pub(crate) async fn begin_delivery(
             ..info(t, "")
         });
     }
+    let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
+    let previous = st
+        .db
+        .put_links(session_id, &ids, user_id, &delivery_id)
+        .await?;
     Ok(Some(LinkDelivery {
         context: ThreadLinksContext { delivery_id, links },
         previous,
