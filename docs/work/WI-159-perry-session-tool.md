@@ -1,10 +1,10 @@
 # WI-159: The perry_session tool
 
-- Status: todo
+- Status: in-progress
 - Wave: 53
 - Depends on: 158
 - Path: `crates/perry-server` (the session actions in the agent action module), `docker/runner/pi/perry/` (a new part of the extension and its node test)
-- Branch: –
+- Branch: `ssttevee/perry-session-tool`
 
 ## Goal
 

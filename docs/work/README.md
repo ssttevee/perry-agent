@@ -196,7 +196,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-156](WI-156-private-sessions-server.md) | Private sessions: server | 51 | – | done |
 | [WI-157](WI-157-private-sessions-ui.md) | Private sessions: clients | 51 | 156 (API contract) | review |
 | [WI-158](WI-158-agent-action-core.md) | Agent action core: user, levels, confirmation, record | 52 | 156 | done |
-| [WI-159](WI-159-perry-session-tool.md) | The perry_session tool | 53 | 158 | todo |
+| [WI-159](WI-159-perry-session-tool.md) | The perry_session tool | 53 | 158 | in-progress |
 | [WI-160](WI-160-perry-config-tool.md) | The perry_config tool | 53 | 158 | todo |
 | [WI-161](WI-161-perry-schedule-tool.md) | The perry_schedule tool | 53 | 158 | todo |
 
