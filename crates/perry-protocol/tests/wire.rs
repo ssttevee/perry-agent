@@ -3331,6 +3331,58 @@ fn linked_read_and_search_messages() {
         },
         json!({"type": "linked_thread_page", "page": {"total": 0}}),
     );
+    check(
+        ServerToRunner::ReadWorkspaceFiles {
+            id: RequestId(10),
+            root: "/ws/worktrees/app/x".into(),
+            path: "src".into(),
+            query: None,
+            offset: None,
+            limit: None,
+        },
+        json!({"type": "read_workspace_files", "id": 10, "root": "/ws/worktrees/app/x",
+            "path": "src"}),
+    );
+    check(
+        ServerToRunner::ReadWorkspaceFiles {
+            id: RequestId(10),
+            root: "/ws/worktrees/app/x".into(),
+            path: "".into(),
+            query: Some("needle".into()),
+            offset: Some(5),
+            limit: Some(50),
+        },
+        json!({"type": "read_workspace_files", "id": 10, "root": "/ws/worktrees/app/x",
+            "path": "", "query": "needle", "offset": 5, "limit": 50}),
+    );
+    check(
+        RunnerToServer::WorkspaceFilesResult {
+            id: RequestId(10),
+            result: json!({"kind": "dir", "entries": []}),
+        },
+        json!({"type": "workspace_files_result", "id": 10,
+            "result": {"kind": "dir", "entries": []}}),
+    );
+    check(
+        RunnerRequest::ReadWorkspaceFiles {
+            session_id: SESSION.parse().unwrap(),
+            thread: None,
+            project: Some("app".into()),
+            workspace: Some("lib".into()),
+            path: "".into(),
+            query: Some("word".into()),
+            offset: None,
+            limit: Some(10),
+        },
+        json!({"type": "read_workspace_files", "session_id": SESSION, "project": "app",
+            "workspace": "lib", "path": "", "query": "word", "limit": 10}),
+    );
+    check(
+        RunnerResponse::WorkspaceFiles {
+            result: json!({"kind": "file"}),
+        },
+        json!({"type": "workspace_files", "result": {"kind": "file"}}),
+    );
     let workspace = LinkedWorkspace {
         id: WS2.parse().unwrap(),
         name: "Fabrum".into(),
