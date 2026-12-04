@@ -1658,3 +1658,494 @@ async fn the_strict_fake_runner_refuses_a_session_that_it_did_not_start() {
     .unwrap_err();
     assert!(matches!(err, RunnerError::Rejected { code, .. } if code == "unknown_session"));
 }
+
+// ---- replace mode (WI-153) ----
+
+impl H {
+    async fn import_replace(&self, tar: Vec<u8>) -> (StatusCode, Value) {
+        let editor = self.editor.clone();
+        self.request(
+            Some(&editor),
+            Method::POST,
+            &format!("/workspaces/{}/imports?replace=unchanged", self.ws),
+            "application/x-tar",
+            Body::from(tar),
+        )
+        .await
+    }
+
+    async fn row(&self, id: &str) -> perry_server::db::Session {
+        self.db.get_session(id).await.unwrap().unwrap()
+    }
+
+    async fn set_status(&self, id: &str, status: perry_server::db::SessionStatus) {
+        self.db
+            .update_session(
+                id,
+                perry_server::db::UpdateSession {
+                    status: Some(status),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
+fn session_id_of(v: &Value, list: &str, key: &str) -> String {
+    v[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == key)
+        .unwrap_or_else(|| panic!("no `{key}` in `{list}`: {v}"))["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn ops_named(ops: &[ImportOp], name: &str) -> Vec<ImportOp> {
+    ops.iter()
+        .filter(|op| match op {
+            ImportOp::Put { .. } => name == "put",
+            ImportOp::Commit { .. } | ImportOp::CommitLinked { .. } => name == "commit",
+            ImportOp::Abort { .. } => name == "abort",
+            ImportOp::CheckUnchanged { .. } => name == "check",
+            ImportOp::Replace { .. } => name == "replace",
+        })
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn an_unknown_value_of_replace_gives_400_and_changes_nothing() {
+    let h = H::new().await;
+    let editor = h.editor.clone();
+    let calls = h.calls().len();
+    let (st, v) = h
+        .request(
+            Some(&editor),
+            Method::POST,
+            &format!("/workspaces/{}/imports?replace=all", h.ws),
+            "application/x-tar",
+            Body::from(one_root().tar()),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(h.calls().len(), calls);
+    assert_eq!(h.session_count().await, 0);
+}
+
+#[tokio::test]
+async fn without_replace_a_second_import_still_gives_409() {
+    let h = H::new().await;
+    let (st, _) = h.import(one_root().tar()).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, v) = h.import(one_root().tar()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "already_imported");
+    assert!(v.get("replaced").is_none());
+}
+
+#[tokio::test]
+async fn an_unchanged_root_with_its_children_gets_the_new_file() {
+    let h = H::new().await;
+    let (st, first) = h.import(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{first}");
+    let before: Vec<_> = {
+        let mut rows = Vec::new();
+        for key in ["root", "delegate", "side"] {
+            rows.push(h.row(&session_id_of(&first, "sessions", key)).await);
+        }
+        rows
+    };
+    let worktrees = h.worktree_adds().len();
+    let ops_before = h.import_ops().len();
+
+    let again = builder_tree().edit(|m| m["threads"][0]["title"] = json!("Fix the build, again"));
+    let (st, v) = h.import_replace(again.tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["sessions"], json!([]));
+    assert_eq!(v["skipped"], json!([]));
+    assert_eq!(v["replaced"].as_array().unwrap().len(), 3);
+    for (key, old) in ["root", "delegate", "side"].iter().zip(&before) {
+        assert_eq!(session_id_of(&v, "replaced", key), old.id);
+        let now = h.row(&old.id).await;
+        // The file, the links and the identity stay.
+        assert_eq!(now.pi_session_file, old.pi_session_file);
+        assert_eq!(now.pi_session_id, old.pi_session_id);
+        assert_eq!(now.imported_from, old.imported_from);
+        assert_eq!(now.parent_session_id, old.parent_session_id);
+        assert_eq!(now.delegate_key, old.delegate_key);
+        assert_eq!(now.fork_entry_id, old.fork_entry_id);
+        assert_eq!(now.worktree_id, old.worktree_id);
+        assert_eq!(now.cwd, old.cwd);
+        assert!(now.rev > old.rev);
+    }
+    assert_eq!(
+        h.row(&before[0].id).await.title.as_deref(),
+        Some("Fix the build, again")
+    );
+    // The route changed no worktree and made no new session.
+    assert_eq!(h.worktree_adds().len(), worktrees);
+    assert_eq!(all_rows(&h).await, 3);
+    let ops = h.import_ops()[ops_before..].to_vec();
+    assert_eq!(ops_named(&ops, "commit").len(), 0);
+    let checks = ops_named(&ops, "check");
+    let replaces = ops_named(&ops, "replace");
+    assert_eq!((checks.len(), replaces.len()), (3, 3));
+    // A check comes before the first replace.
+    let first_replace = ops
+        .iter()
+        .position(|op| matches!(op, ImportOp::Replace { .. }))
+        .unwrap();
+    assert!(
+        ops[..first_replace]
+            .iter()
+            .filter(|op| matches!(op, ImportOp::CheckUnchanged { .. }))
+            .count()
+            == 3
+    );
+    // The side chat names the file of its parent.
+    let Some(ImportOp::Replace {
+        parent_session_file,
+        pi_session_file,
+        ..
+    }) = replaces.iter().find(|op| {
+        matches!(op, ImportOp::Replace { pi_session_file, .. }
+            if Some(pi_session_file) == before[2].pi_session_file.as_ref())
+    })
+    else {
+        panic!("no replace of the side chat");
+    };
+    assert_eq!(parent_session_file, &before[0].pi_session_file);
+    assert_eq!(Some(pi_session_file), before[2].pi_session_file.as_ref());
+    // No replace import was aborted.
+    assert!(ops_named(&ops, "abort").is_empty());
+}
+
+#[tokio::test]
+async fn a_changed_session_skips_its_whole_unit() {
+    let h = H::new().await;
+    let (_, first) = h.import(builder_tree().tar()).await;
+    let ids: Vec<String> = ["root", "delegate", "side"]
+        .iter()
+        .map(|k| session_id_of(&first, "sessions", k))
+        .collect();
+    let files: Vec<_> = {
+        let mut f = Vec::new();
+        for id in &ids {
+            f.push(h.row(id).await.pi_session_file);
+        }
+        f
+    };
+    // The runner finds a new entry in the file of the delegate (the second check).
+    h.runner.fail_import_after(
+        "check",
+        1,
+        RunnerError::Rejected {
+            code: "changed".into(),
+            message: "changed".into(),
+        },
+    );
+    let ops_before = h.import_ops().len();
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["replaced"], json!([]));
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 3, "{v}");
+    for key in ["root", "delegate", "side"] {
+        let item = skipped.iter().find(|s| s["key"] == key).unwrap();
+        assert_eq!(item["reason"], "changed_since_import");
+    }
+    let ops = h.import_ops()[ops_before..].to_vec();
+    assert!(ops_named(&ops, "replace").is_empty());
+    assert!(ops_named(&ops, "commit").is_empty());
+    // The staged files of the unit are removed, and no attachment of the old files.
+    assert_eq!(ops_named(&ops, "abort").len(), 3);
+    for (id, file) in ids.iter().zip(&files) {
+        assert_eq!(&h.row(id).await.pi_session_file, file);
+    }
+}
+
+#[tokio::test]
+async fn a_session_with_a_live_process_is_skipped_with_its_unit() {
+    let h = H::new().await;
+    let (_, first) = h.import(builder_tree().tar()).await;
+    let delegate = session_id_of(&first, "sessions", "delegate");
+    h.set_status(&delegate, perry_server::db::SessionStatus::Running)
+        .await;
+    let ops_before = h.import_ops().len();
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 3);
+    let reason = |key: &str| {
+        skipped.iter().find(|s| s["key"] == key).unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(reason("delegate"), "session_active");
+    // The other sessions of the unit get the reason of the first failure.
+    assert_eq!(reason("root"), "session_active");
+    // The runner was not asked to check or to replace, and received no file.
+    let ops = h.import_ops()[ops_before..].to_vec();
+    assert!(ops.is_empty(), "{ops:?}");
+}
+
+#[tokio::test]
+async fn a_new_thread_in_the_same_bundle_is_imported() {
+    let h = H::new().await;
+    let (_, first) = h.import(one_root().tar()).await;
+    let root_id = session_id_of(&first, "sessions", "root");
+    let (st, v) = h.import_replace(two_roots().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(session_id_of(&v, "replaced", "root"), root_id);
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(v["sessions"][0]["key"], "other");
+    assert_eq!(v["skipped"], json!([]));
+    assert_eq!(h.session_count().await, 2);
+}
+
+#[tokio::test]
+async fn a_new_child_of_a_replaced_root_becomes_a_child_of_the_old_session() {
+    let h = H::new().await;
+    // The first import has the root only.
+    let (_, first) = h.import(one_root().tar()).await;
+    let root_id = session_id_of(&first, "sessions", "root");
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(session_id_of(&v, "replaced", "root"), root_id);
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 2);
+    let delegate = h.row(&session_id_of(&v, "sessions", "delegate")).await;
+    assert_eq!(
+        delegate.parent_session_id.as_deref(),
+        Some(root_id.as_str())
+    );
+    assert_eq!(
+        delegate.delegate_key.as_deref(),
+        Some(format!("{root_id}/deleg-1").as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_new_child_of_a_skipped_root_is_not_imported() {
+    let h = H::new().await;
+    let (_, first) = h.import(one_root().tar()).await;
+    let root_id = session_id_of(&first, "sessions", "root");
+    h.set_status(&root_id, perry_server::db::SessionStatus::Idle)
+        .await;
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["sessions"], json!([]));
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 1);
+    assert_eq!(v["skipped"][0]["key"], "root");
+    let warnings = v["warnings"].to_string();
+    assert!(
+        warnings.contains("`delegate`") && warnings.contains("`side`"),
+        "{warnings}"
+    );
+    assert_eq!(h.session_count().await, 1);
+}
+
+#[tokio::test]
+async fn a_fork_that_perry_made_keeps_its_own_file() {
+    let h = H::new().await;
+    let (_, first) = h.import(one_root().tar()).await;
+    let root_id = session_id_of(&first, "sessions", "root");
+    let root = h.row(&root_id).await;
+    // A fork of the session that was made in Perry: not in the bundle.
+    let fork =
+        h.db.create_session(perry_server::db::NewSession {
+            workspace_id: h.ws.clone(),
+            project_id: Some(h.project.clone()),
+            title: Some("A fork".into()),
+            cwd: root.cwd.clone(),
+            worktree_id: None,
+            model: None,
+            trigger: perry_server::db::SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: h.owner.clone(),
+            client_request_id: None,
+        })
+        .await
+        .unwrap();
+    h.db.update_session(
+        &fork.id,
+        perry_server::db::UpdateSession {
+            pi_session_file: Some(Some("/ws/sessions/perry-fork.jsonl".into())),
+            forked_from: Some(Some(root_id.clone())),
+            status: Some(perry_server::db::SessionStatus::Stopped),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (st, v) = h.import_replace(one_root().tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["replaced"].as_array().unwrap().len(), 1);
+    let after = h.row(&fork.id).await;
+    assert_eq!(
+        after.pi_session_file.as_deref(),
+        Some("/ws/sessions/perry-fork.jsonl")
+    );
+    assert_eq!(after.forked_from.as_deref(), Some(root_id.as_str()));
+    assert_eq!(after.title.as_deref(), Some("A fork"));
+    // The runner replaced the file of the root only, and never the file of the fork.
+    for op in h.import_ops() {
+        match op {
+            ImportOp::Replace {
+                pi_session_file, ..
+            }
+            | ImportOp::CheckUnchanged {
+                pi_session_file, ..
+            } => {
+                assert_eq!(Some(&pi_session_file), root.pi_session_file.as_ref());
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_old_runner_gives_409_and_changes_nothing() {
+    let h = H::new().await;
+    let (_, first) = h.import(builder_tree().tar()).await;
+    let root_id = session_id_of(&first, "sessions", "root");
+    let before = h.row(&root_id).await;
+    h.runner.fail_next_import(
+        "check",
+        RunnerError::Rejected {
+            code: "unsupported".into(),
+            message: "unknown operation".into(),
+        },
+    );
+    let ops_before = h.import_ops().len();
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "runner_too_old");
+    let ops = h.import_ops()[ops_before..].to_vec();
+    assert!(ops_named(&ops, "replace").is_empty());
+    assert!(ops_named(&ops, "commit").is_empty());
+    // The staged files are removed.
+    assert_eq!(ops_named(&ops, "abort").len(), 3);
+    let after = h.row(&root_id).await;
+    assert_eq!(after.rev, before.rev);
+    assert_eq!(all_rows(&h).await, 3);
+}
+
+#[tokio::test]
+async fn a_failure_in_the_middle_keeps_each_session_whole() {
+    let h = H::new().await;
+    let (_, first) = h.import(builder_tree().tar()).await;
+    let files: Vec<_> = {
+        let mut f = Vec::new();
+        for key in ["root", "delegate", "side"] {
+            f.push(
+                h.row(&session_id_of(&first, "sessions", key))
+                    .await
+                    .pi_session_file,
+            );
+        }
+        f
+    };
+    // The replace of the second session fails.
+    h.runner.fail_import_after(
+        "replace",
+        1,
+        RunnerError::Unavailable("the runner stopped".into()),
+    );
+    let ops_before = h.import_ops().len();
+    let (st, v) = h.import_replace(builder_tree().tar()).await;
+    assert!(!st.is_success(), "{v}");
+    let ops = h.import_ops()[ops_before..].to_vec();
+    let replaces = ops_named(&ops, "replace");
+    assert_eq!(replaces.len(), 2);
+    let ImportOp::Replace {
+        import_id: done, ..
+    } = &replaces[0]
+    else {
+        unreachable!()
+    };
+    // The import of the session that has its new file is never aborted: the new file names
+    // its attachments. The other staged imports are.
+    let aborted: Vec<String> = ops_named(&ops, "abort")
+        .into_iter()
+        .map(|op| match op {
+            ImportOp::Abort { import_id, .. } => import_id,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert!(!aborted.contains(done), "{aborted:?}");
+    assert_eq!(aborted.len(), 2);
+    // No row was deleted or made, and each row still has its file.
+    assert_eq!(all_rows(&h).await, 3);
+    for (key, file) in ["root", "delegate", "side"].iter().zip(&files) {
+        let id = session_id_of(&first, "sessions", key);
+        assert_eq!(&h.row(&id).await.pi_session_file, file);
+    }
+}
+
+#[tokio::test]
+async fn a_thread_with_another_kind_than_its_session_is_skipped() {
+    let h = H::new().await;
+    // First: the thread `forked` is a root.
+    let plain = Bundle::new(vec![
+        thread("root", "root", "Fix the build"),
+        thread("forked", "root", "Fix the build (fork)"),
+    ])
+    .session("root", &root_session())
+    .session("forked", &root_session_named("sess-fork"));
+    let (st, first) = h.import(plain.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{first}");
+    // Now the bundle says it is a fork of `root`.
+    let (st, v) = h.import_replace(fork_bundle_with(|_| {}).tar()).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{v}");
+    let forked = skipped.iter().find(|s| s["key"] == "forked").unwrap();
+    assert_eq!(forked["reason"], "kind_changed");
+    assert_eq!(v["replaced"], json!([]));
+}
+
+fn root_session_named(id: &str) -> Session {
+    let mut s = Session::new(id, 0x5000);
+    s.session_info("Fix the build (fork)");
+    s.user("Other.");
+    s.text("Done.");
+    s
+}
+
+#[tokio::test]
+async fn a_thread_with_another_parent_than_its_session_is_skipped() {
+    let h = H::new().await;
+    // First: the delegate and the side chat are children of `root`; import the tree.
+    let (_, first) = h.import(builder_tree().tar()).await;
+    assert!(first["sessions"].as_array().unwrap().len() == 3);
+    // The same threads again, but the delegate now has the side chat's parent: `root` is the
+    // only possible parent, so make `root` a thread that is new (another source id).
+    let moved = builder_tree().edit(|m| m["threads"][0]["source_id"] = json!("src-root-2"));
+    let (st, v) = h.import_replace(moved.tar()).await;
+    // `root` is new; its children had another parent session. The unit is skipped, so the
+    // new root is not imported either.
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["sessions"], json!([]));
+    assert!(v["warnings"].to_string().contains("`root` is not imported"));
+    let skipped = v["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 2, "{v}");
+    assert!(skipped.iter().all(|s| s["reason"] == "parent_changed"));
+}
+
+#[tokio::test]
+async fn replace_mode_without_an_earlier_session_imports_as_before() {
+    let h = H::new().await;
+    let (st, v) = h.import_replace(one_root().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(v["replaced"], json!([]));
+    assert_eq!(v["skipped"], json!([]));
+    let ops = h.import_ops();
+    assert!(ops_named(&ops, "check").is_empty());
+    assert_eq!(ops_named(&ops, "commit").len(), 1);
+}

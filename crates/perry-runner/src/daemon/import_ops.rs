@@ -35,6 +35,10 @@ const SESSION_FILE: &str = "session.jsonl";
 const ATTACHMENT_DIR: &str = "att";
 /// The file in the staging directory of a committed import. It holds the installed path.
 const INSTALLED_MARK: &str = "installed";
+/// The file in the staging directory of a replace. It exists from the moment before the new
+/// file takes its place. An abort then keeps the installed attachments, because the answer
+/// of the replace can be lost while the new file names them (WI-153).
+const REPLACED_MARK: &str = "replaced";
 /// The partial file of a session. A name of an attachment never starts with a dot.
 const PART_SESSION: &str = ".part-session";
 const PART_ATTACHMENT: &str = ".part";
@@ -115,6 +119,7 @@ pub fn run(ws_root: &Path, session_dir: &Path, op: ImportOp) -> Result<Output, O
             &cwd,
             parent_session_file.as_deref(),
             &BTreeMap::new(),
+            Mode::New,
         ),
         ImportOp::CommitLinked {
             import_id,
@@ -128,7 +133,35 @@ pub fn run(ws_root: &Path, session_dir: &Path, op: ImportOp) -> Result<Output, O
             &cwd,
             parent_session_file.as_deref(),
             &linked,
+            Mode::New,
         ),
+        ImportOp::CheckUnchanged {
+            import_id,
+            pi_session_file,
+        } => {
+            check_unchanged(ws_root, session_dir, &import_id, &pi_session_file)?;
+            Ok(Output::Ack)
+        }
+        ImportOp::Replace {
+            import_id,
+            cwd,
+            pi_session_file,
+            parent_session_file,
+            linked,
+        } => {
+            check_session_file(session_dir, &pi_session_file)?;
+            commit(
+                ws_root,
+                session_dir,
+                &import_id,
+                &cwd,
+                parent_session_file.as_deref(),
+                &linked,
+                Mode::Replace {
+                    file: Path::new(&pi_session_file),
+                },
+            )
+        }
         ImportOp::Abort {
             import_id,
             pi_session_file,
@@ -377,6 +410,7 @@ fn write_session(
     attachments_dir: &Path,
     attachments: &[String],
     linked: &Linked,
+    fixed_id: Option<&str>,
 ) -> Result<Written, OpError> {
     let input = std::fs::File::open(source).map_err(io)?;
     let mut reader = std::io::BufReader::new(input);
@@ -398,10 +432,11 @@ fn write_session(
         .ok_or_else(bad_header)?
         .to_owned();
     // An id that another file has gets a new id: the runner finds a file by its id.
-    let id = if id_is_taken(session_dir, &id)? {
-        fresh_id()?
-    } else {
-        id
+    // A replace keeps the id of the file that it replaces.
+    let id = match fixed_id {
+        Some(fixed) => fixed.to_owned(),
+        None if id_is_taken(session_dir, &id)? => fresh_id()?,
+        None => id,
     };
     header.insert("id".to_owned(), Value::String(id.clone()));
     header.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
@@ -473,6 +508,7 @@ fn commit(
     cwd: &str,
     parent_session_file: Option<&str>,
     linked: &BTreeMap<String, String>,
+    mode: Mode,
 ) -> Result<Output, OpError> {
     check_id(id)?;
     for import_id in linked.values() {
@@ -514,6 +550,15 @@ fn commit(
         ));
     }
     let _lock = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The check and the replace are one step: no other commit runs between them.
+    if let Mode::Replace { file } = mode
+        && !is_unchanged(file, &source)?
+    {
+        return Err(changed());
+    }
+    if matches!(mode, Mode::Replace { .. }) {
+        std::fs::write(dir.join(REPLACED_MARK), b"").map_err(io)?;
+    }
 
     let places = Places {
         session_dir,
@@ -529,6 +574,7 @@ fn commit(
         parent_session_file,
         &attachments,
         linked,
+        mode,
     );
     // The temporary file is not needed after the publish or after a failure.
     let _ = std::fs::remove_file(&temp);
@@ -542,7 +588,10 @@ fn commit(
             {
                 let _ = std::fs::remove_file(&source);
                 let _ = std::fs::remove_dir_all(dir.join(ATTACHMENT_DIR));
-                let _ = std::fs::write(dir.join(INSTALLED_MARK), pi_session_file);
+                // A replace writes no mark: an abort must never remove the replaced file.
+                if matches!(mode, Mode::New) {
+                    let _ = std::fs::write(dir.join(INSTALLED_MARK), pi_session_file);
+                }
             }
             Ok(output)
         }
@@ -550,9 +599,130 @@ fn commit(
             // Nothing stays: not the attachments, not the file. The staged files stay, so
             // that the server can abort (and remove them) or try again.
             let _ = std::fs::remove_dir_all(&installed);
+            // The replace did not happen, so an abort may remove the attachments again.
+            let _ = std::fs::remove_file(dir.join(REPLACED_MARK));
             Err(err)
         }
     }
+}
+
+/// How a commit treats the session file.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    /// Install a new file. It never overwrites a file.
+    New,
+    /// The new file takes the place of `file` (WI-153).
+    Replace { file: &'a Path },
+}
+
+fn changed() -> OpError {
+    OpError::new(
+        "changed",
+        "the session has entries that the new file does not have",
+    )
+}
+
+/// The id in the header of a session file.
+fn header_id(file: &Path) -> Result<String, OpError> {
+    let input = std::fs::File::open(file).map_err(io)?;
+    let mut reader = std::io::BufReader::new(input);
+    let mut line = Vec::new();
+    if !read_line(&mut reader, &mut line)? {
+        return Err(OpError::new("invalid_session", "the session file is empty"));
+    }
+    serde_json::from_slice::<Value>(&line)
+        .ok()
+        .and_then(|h| h.get("id").and_then(Value::as_str).map(str::to_owned))
+        .filter(|id| is_valid_pi_session_id(id))
+        .ok_or_else(|| OpError::new("invalid_session", "the header is not valid"))
+}
+
+/// The `type` of each entry of a session file, by `id`. The header is not an entry. With
+/// `skip_compaction`, a `compaction` entry is left out. A line that is not an entry with an
+/// `id` and a `type` gives `None`.
+fn entry_types(
+    file: &Path,
+    skip_compaction: bool,
+) -> Result<Option<std::collections::HashMap<String, String>>, OpError> {
+    let input = std::fs::File::open(file).map_err(io)?;
+    let mut reader = std::io::BufReader::new(input);
+    let mut line = Vec::new();
+    let mut map = std::collections::HashMap::new();
+    // The header.
+    if !read_line(&mut reader, &mut line)? {
+        return Ok(None);
+    }
+    while read_line(&mut reader, &mut line)? {
+        let body = line.strip_suffix(b"\n").unwrap_or(&line);
+        let Ok(Value::Object(entry)) = serde_json::from_slice::<Value>(body) else {
+            return Ok(None);
+        };
+        let (Some(id), Some(kind)) = (
+            entry.get("id").and_then(Value::as_str),
+            entry.get("type").and_then(Value::as_str),
+        ) else {
+            return Ok(None);
+        };
+        if skip_compaction && kind == "compaction" {
+            continue;
+        }
+        map.insert(id.to_owned(), kind.to_owned());
+    }
+    Ok(Some(map))
+}
+
+/// True when each entry of `current`, except a `compaction` entry, has an entry with the same
+/// `id` and `type` in `staged`. A current file that is not readable as entries is changed.
+fn is_unchanged(current: &Path, staged: &Path) -> Result<bool, OpError> {
+    let Some(old) = entry_types(current, true)? else {
+        return Ok(false);
+    };
+    let Some(new) = entry_types(staged, false)? else {
+        return Err(OpError::new(
+            "invalid_session",
+            "the staged session file is not valid",
+        ));
+    };
+    Ok(old.iter().all(|(id, kind)| new.get(id) == Some(kind)))
+}
+
+fn check_unchanged(
+    ws_root: &Path,
+    session_dir: &Path,
+    id: &str,
+    pi_session_file: &str,
+) -> Result<(), OpError> {
+    check_id(id)?;
+    check_session_file(session_dir, pi_session_file)?;
+    let dir = staging_dir(ws_root, id, false)?
+        .ok_or_else(|| OpError::new("not_found", "nothing was sent for this import"))?;
+    let source = dir.join(SESSION_FILE);
+    match std::fs::symlink_metadata(&source) {
+        Ok(meta) if meta.is_file() => {}
+        _ => {
+            return Err(OpError::new(
+                "not_found",
+                "the session file of this import is not complete",
+            ));
+        }
+    }
+    if is_unchanged(Path::new(pi_session_file), &source)? {
+        Ok(())
+    } else {
+        Err(changed())
+    }
+}
+
+/// The installed file of a replace must be a regular file that is directly in the session
+/// directory.
+fn check_session_file(session_dir: &Path, file: &str) -> Result<(), OpError> {
+    check_parent_file(session_dir, file).map_err(|e| {
+        if e.code == "not_found" {
+            OpError::new("not_found", "the session file does not exist")
+        } else {
+            e
+        }
+    })
 }
 
 /// The parent file of a commit must be a regular file that is directly in the session
@@ -594,6 +764,7 @@ fn install(
     parent_session_file: Option<&str>,
     attachments: &[String],
     linked: &BTreeMap<String, String>,
+    mode: Mode,
 ) -> Result<Output, OpError> {
     let Places {
         session_dir,
@@ -615,6 +786,10 @@ fn install(
             }
         })?;
     }
+    let fixed_id = match mode {
+        Mode::New => None,
+        Mode::Replace { file } => Some(header_id(file)?),
+    };
     let written = write_session(
         source,
         temp,
@@ -627,6 +802,7 @@ fn install(
             ws_root,
             map: linked,
         },
+        fixed_id.as_deref(),
     )?;
     for name in attachments {
         std::fs::rename(
@@ -635,8 +811,19 @@ fn install(
         )
         .map_err(io)?;
     }
-    let dest = session_dir.join(&written.file_name);
-    publish(temp, &dest)?;
+    let dest = match mode {
+        Mode::New => {
+            let dest = session_dir.join(&written.file_name);
+            publish(temp, &dest)?;
+            dest
+        }
+        Mode::Replace { file } => {
+            // One atomic step: the file has the old content or the new content, never a
+            // part of one.
+            std::fs::rename(temp, file).map_err(io)?;
+            file.to_path_buf()
+        }
+    };
     Ok(Output::Imported {
         pi_session_id: written.pi_session_id,
         pi_session_file: dest.display().to_string(),
@@ -697,7 +884,9 @@ fn abort(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.ends_with(".jsonl") && !n.starts_with('.'))
     };
+    let mut replaced = false;
     if let Some(dir) = staging_dir(ws_root, id, false)? {
+        replaced = dir.join(REPLACED_MARK).exists();
         // A commit whose answer was lost: the staging directory names the installed file.
         if let Ok(text) = std::fs::read_to_string(dir.join(INSTALLED_MARK)) {
             let file = Path::new(text.trim());
@@ -705,9 +894,17 @@ fn abort(
                 ignore_missing(std::fs::remove_file(file))?;
             }
         }
-        ignore_missing(std::fs::remove_dir_all(dir))?;
+        if replaced {
+            // The new file of a replace can name the attachments. Keep them and the mark, so
+            // that a repeated abort keeps them too. The sweep removes the directory later.
+            ignore_missing(std::fs::remove_file(dir.join(SESSION_FILE)))?;
+            ignore_missing(std::fs::remove_file(dir.join(PART_SESSION)))?;
+            ignore_missing(std::fs::remove_dir_all(dir.join(ATTACHMENT_DIR)))?;
+        } else {
+            ignore_missing(std::fs::remove_dir_all(dir))?;
+        }
     }
-    if let Some(dir) = upload_dir(ws_root, id, false)? {
+    if !replaced && let Some(dir) = upload_dir(ws_root, id, false)? {
         ignore_missing(std::fs::remove_dir_all(dir))?;
     }
     ignore_missing(std::fs::remove_file(commit_temp(session_dir, id)))?;
@@ -1504,5 +1701,184 @@ mod tests {
             "keep"
         );
         assert!(jsonl_files(&fx.sessions).is_empty());
+    }
+
+    // ---- replace mode (WI-153) ----
+
+    const NEW_LINE: &str = r#"{"type":"message","id":"00000003","parentId":"00000002","timestamp":"2026-11-01T10:00:02.000Z","message":{"role":"user","content":"more","timestamp":2}}"#;
+
+    /// Install `session_text("old")` as the import `ID` and return the path of the file.
+    fn installed_file(fx: &Fx) -> String {
+        send(fx, ID, ImportFile::Session, session_text("old").as_bytes());
+        let Output::Imported {
+            pi_session_file, ..
+        } = run(&fx.ws, &fx.sessions, commit_op(ID)).unwrap()
+        else {
+            panic!("no import answer");
+        };
+        pi_session_file
+    }
+
+    fn check_op(id: &str, file: &str) -> ImportOp {
+        ImportOp::CheckUnchanged {
+            import_id: id.to_owned(),
+            pi_session_file: file.to_owned(),
+        }
+    }
+
+    fn replace_op(id: &str, file: &str) -> ImportOp {
+        ImportOp::Replace {
+            import_id: id.to_owned(),
+            cwd: "/ws/worktrees/app/w1".to_owned(),
+            pi_session_file: file.to_owned(),
+            parent_session_file: None,
+            linked: BTreeMap::new(),
+        }
+    }
+
+    fn append(file: &str, line: &str) {
+        let mut text = std::fs::read_to_string(file).unwrap();
+        text.push_str(line);
+        text.push('\n');
+        std::fs::write(file, text).unwrap();
+    }
+
+    #[test]
+    fn a_replace_puts_the_new_file_in_place_of_the_old_file() {
+        let fx = fx();
+        let file = installed_file(&fx);
+        let new = session_text("new") + NEW_LINE + "\n";
+        send(&fx, ID2, ImportFile::Session, new.as_bytes());
+        send(&fx, ID2, att("a.txt"), b"hi");
+        assert_eq!(
+            run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap(),
+            Output::Ack
+        );
+        let out = run(&fx.ws, &fx.sessions, replace_op(ID2, &file)).unwrap();
+        assert_eq!(
+            out,
+            Output::Imported {
+                pi_session_id: "old".into(),
+                pi_session_file: file.clone()
+            }
+        );
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("00000003"));
+        // The header keeps the id and gets the new directory.
+        let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(header["id"], "old");
+        assert_eq!(header["cwd"], "/ws/worktrees/app/w1");
+        // The reference names the attachment of the new import.
+        let path = fx.ws.join(".perry/attachments").join(ID2).join("a.txt");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi");
+        assert!(text.contains(&path.display().to_string()));
+        // One session file, no temporary file.
+        assert_eq!(jsonl_files(&fx.sessions).len(), 1);
+        // An abort of the replace import never removes the replaced file or the attachments
+        // that it names, also when the abort is repeated.
+        for _ in 0..2 {
+            run(
+                &fx.ws,
+                &fx.sessions,
+                ImportOp::Abort {
+                    import_id: ID2.into(),
+                    pi_session_file: None,
+                },
+            )
+            .unwrap();
+            assert!(Path::new(&file).exists());
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn a_new_entry_in_the_installed_file_is_a_change() {
+        let fx = fx();
+        let file = installed_file(&fx);
+        append(
+            &file,
+            r#"{"type":"message","id":"0000000f","parentId":"00000002","timestamp":"2026-11-01T10:00:09.000Z","message":{"role":"user","content":"x","timestamp":9}}"#,
+        );
+        let before = std::fs::read_to_string(&file).unwrap();
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            (session_text("new") + NEW_LINE + "\n").as_bytes(),
+        );
+        let e = run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap_err();
+        assert_eq!(e.code, "changed");
+        let e = run(&fx.ws, &fx.sessions, replace_op(ID2, &file)).unwrap_err();
+        assert_eq!(e.code, "changed");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(!fx.ws.join(".perry/attachments").join(ID2).exists());
+    }
+
+    #[test]
+    fn an_entry_with_another_type_is_a_change() {
+        let fx = fx();
+        let file = installed_file(&fx);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            text.replace(r#""type":"session_info""#, r#""type":"custom""#),
+        )
+        .unwrap();
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            session_text("new").as_bytes(),
+        );
+        let e = run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap_err();
+        assert_eq!(e.code, "changed");
+    }
+
+    #[test]
+    fn a_compaction_entry_of_the_installed_file_is_not_a_change() {
+        let fx = fx();
+        let file = installed_file(&fx);
+        append(
+            &file,
+            r#"{"type":"compaction","id":"0000000e","parentId":"00000002","timestamp":"2026-11-01T10:00:09.000Z","summary":"s","tokensBefore":1,"firstKeptEntryId":"00000002"}"#,
+        );
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            (session_text("new") + NEW_LINE + "\n").as_bytes(),
+        );
+        assert_eq!(
+            run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap(),
+            Output::Ack
+        );
+        run(&fx.ws, &fx.sessions, replace_op(ID2, &file)).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("0000000e"));
+    }
+
+    #[test]
+    fn a_replace_needs_a_session_file_in_the_session_directory() {
+        let fx = fx();
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            session_text("new").as_bytes(),
+        );
+        let missing = fx.sessions.join("x_none.jsonl").display().to_string();
+        let e = run(&fx.ws, &fx.sessions, check_op(ID2, &missing)).unwrap_err();
+        assert_eq!(e.code, "not_found");
+        let e = run(&fx.ws, &fx.sessions, replace_op(ID2, &missing)).unwrap_err();
+        assert_eq!(e.code, "not_found");
+        let outside = fx.ws.join("other.jsonl");
+        std::fs::write(&outside, "x").unwrap();
+        let e = run(
+            &fx.ws,
+            &fx.sessions,
+            replace_op(ID2, &outside.display().to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_input");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "x");
     }
 }

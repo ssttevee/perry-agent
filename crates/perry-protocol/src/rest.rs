@@ -1000,4 +1000,32 @@ pub struct ImportResponse {
     /// that the route skipped).
     pub warnings: Vec<String>,
     pub source: ImportSource,
+    /// Only with `replace=unchanged` (WI-153): the threads whose session got the new file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<Vec<ImportedSession>>,
+    /// Only with `replace=unchanged` (WI-153): the threads that the route did not replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Vec<SkippedImport>>,
+}
+
+/// Why a thread of a replace request is not replaced (WI-153).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The session file has an entry that the new file does not have.
+    ChangedSinceImport,
+    /// The session has a live pi process, or a prompt is in flight.
+    SessionActive,
+    /// The session has another kind than the thread.
+    KindChanged,
+    /// The session has another parent session than the thread.
+    ParentChanged,
+}
+
+/// One thread that a replace request skipped (WI-153).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedImport {
+    pub key: String,
+    pub session_id: crate::SessionId,
+    pub reason: SkipReason,
 }

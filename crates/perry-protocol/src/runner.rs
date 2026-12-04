@@ -1153,6 +1153,32 @@ pub enum ImportOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pi_session_file: Option<String>,
     },
+    /// Replace mode (WI-153). Read only. Compare the session file `pi_session_file` that is
+    /// installed now with the staged file of `import_id`. Answer `ack` when the session is
+    /// unchanged: each entry of the installed file, except a `compaction` entry, has an entry
+    /// with the same `id` and the same `type` in the staged file. Else the runner answers the
+    /// error `changed`. A file that does not exist is the error `not_found`.
+    ///
+    /// This is a new operation: a runner that is too old refuses it with `unsupported`, so the
+    /// server changes nothing.
+    CheckUnchanged {
+        import_id: String,
+        pi_session_file: String,
+    },
+    /// Replace mode (WI-153). Like `Commit`, but the staged file takes the place of the
+    /// installed file `pi_session_file`, in one atomic step. The file keeps its name and its
+    /// pi session id. The runner checks "unchanged" again before the step (the error
+    /// `changed`). The old attachments stay, because other sessions can name them. Response:
+    /// `session_imported` with the same id and file name as before.
+    Replace {
+        import_id: String,
+        cwd: String,
+        pi_session_file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_file: Option<String>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        linked: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// A git operation for the runner. The `op` field selects the operation.
