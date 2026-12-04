@@ -108,7 +108,7 @@ How the message reaches pi (WI-143): pi has no RPC command for a custom message,
 |---|---|
 | WI-143 | Server: the tables, the routes, the rights, the two runner requests, the delivery and the rate limit. Runner: the loopback routes. Extension: `workspaces.ts` with the two tools. Tests. |
 | WI-144 | Client core: the link API and the event. UI: the settings page and the label of a workspace message in the transcript. Tests. |
-| WI-146 | Read and search across linked workspaces (section 9): the readable set of `read_thread`, the new tool `search_threads`, the server requests and the runner search. Tests. |
+| WI-146 | Read and search across linked workspaces (section 9): the readable set of `read_thread`, the search mode of `read_thread` (`query`, `workspace`), the server requests and the runner search. Tests. |
 
 WI-143 and WI-144 can run at the same time. The API of section 3 and the message format of section 5 are the contract between them.
 
@@ -129,8 +129,9 @@ The runner of B reads the session file directly. It does not start pi, so a read
 ### 9.2 The tools
 
 - `read_thread` gets linked sessions too. Its readable set (`docs/design.md` section 9.2.3) adds each session that is not archived in a linked workspace that is not archived. The thread argument takes the id of such a session. The answer has the same form (items newest first, positions, `next_before`) and names the workspace. List mode (`read_thread` without `thread`) stays for the own workspace; `list_linked_sessions` lists the linked ones.
-- New tool `search_threads {query: string, workspace?: string, thread?: string, limit?: number}`:
-  - It searches the own workspace and all linked workspaces, or one workspace (`workspace`: an id, a slug or "own"), or one thread.
+- Search is a mode of `read_thread`, not a new tool (decision of the user, 2026-12-04: fewer tools for the model). New parameters: `query?: string` and `workspace?: string`. With `query`, `read_thread` searches and gives hits instead of items:
+  - `read_thread {query}` searches the own workspace and all linked workspaces. `read_thread {query, workspace}` searches one workspace (`workspace`: an id, a slug or "own"). `read_thread {query, thread}` searches one thread.
+  - `limit` counts hits in search mode. `before` and `max_chars_per_item` do not apply to search mode.
   - The query: words, each word must be in the item (no case, no accents), or a phrase in double quotes. No regular expressions.
   - Items: user messages, assistant text, the tool calls and the tool results (each result cut to its first 20,000 characters for the search). Thinking blocks and images are not searched.
   - The answer: at most `limit` hits (default 20, at most 50), newest first: `workspace`, `thread` (id and title), `position` (the same position that `read_thread` uses, so the model can read around the hit), `role`, `timestamp` and a snippet of up to 300 characters around the first match.
