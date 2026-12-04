@@ -30,7 +30,7 @@ The tools come from the existing per-workspace image (`perry-workspace-dev`, des
 - When it is set, a new workspace container mounts `<dir>/<workspace id>` at `/ws` (a bind mount). The server makes the folder through the Docker API (a short helper container with the workspace image), because the server container cannot see the host path.
 - An existing workspace moves at its next re-creation (an image change, `recreate`, or an update): the helper copies the volume to the folder, checks the copy, and then the new container uses the folder. The old volume stays, so a rollback to an old server finds the old data (without the changes since the move). An admin removes old volumes later (a follow-up).
 - The inner Docker data (`/var/lib/docker` of the workspace, the `-docker` volume) stays a Docker volume, because overlay storage does not work on every host file system (for example a FUSE share).
-- The folder must be on a file system that keeps owners and modes (for example a direct disk path, not a FUSE share). The docs say this. The server checks at start that it can make a folder and set its mode, and logs an error if not.
+- The folder must be on a local file system that keeps owners and modes, not a FUSE or union mount and not a network share. Reasons: speed with many small files, hard links (git, cargo), file watches and file locks. Other tools must not move the files while workspaces run. The docs say this. The server checks at start that it can make a folder and set its mode, and logs an error if not.
 - The settings show the data place of each workspace (volume or folder).
 
 ### 2.1 Decisions of WI-163

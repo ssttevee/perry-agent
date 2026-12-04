@@ -138,7 +138,10 @@ All Docker data of a host can be in one small disk image (for example Docker Des
 - The path is a path of the Docker host. It must be absolute. It must not contain `..`, a colon or a comma.
 - Make the folder on the host before you start the server. Do not mount it into the server container. The server makes the folder of a workspace with a short helper container that uses the workspace image.
 - A workspace uses the folder `<dir>/<workspace id>`. A workspace that Perry made stays there. Perry never deletes a folder, also when you remove the workspace. Delete it by hand.
-- Use a file system that keeps owners and modes, for example a disk path of a Linux host. Do not use a FUSE share or a network share that maps all owners. The server checks this at start. It makes a folder, sets a mode and an owner, and reads them back. It logs an error if this fails. The server still starts.
+- Use a local file system on a fast disk (for example a path on an SSD of the host). A workspace runs git, builds and caches with many small files.
+- Do not use a FUSE or union mount, or a network share. They are slow for many small files, and hard links, file watches (inotify) and file locks can fail or act differently there. A share that the host serves as a plain bind mount of one disk is good.
+- Do not let other tools move or sync the files while workspaces run (for example a tool that moves files between disks on a schedule).
+- The file system must keep owners and modes. The server checks this at start. It makes a folder, sets a mode and an owner, and reads them back. It logs an error if this fails. The server still starts.
 - The inner Docker data of a workspace (`perry-ws-<id>-docker`) stays a Docker volume. Overlay storage does not work on all file systems.
 - The settings of a workspace show its data place: a volume or a folder.
 
