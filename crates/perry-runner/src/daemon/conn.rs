@@ -912,6 +912,16 @@ impl Core {
                 if let Some(context) = links {
                     self.state.delegates.set_links(session_id, context);
                 }
+                // A prompt can be a message from a linked workspace (WI-143). The extension
+                // command reads the context. Pi never gets the key.
+                let message = crate::workspace_messages::take_context(&mut command)
+                    .filter(|_| command.get("type").and_then(Value::as_str) == Some("prompt"));
+                let message_id = message.as_ref().map(|m| m.delivery_id.clone());
+                if let Some(context) = message {
+                    self.state
+                        .delegates
+                        .set_workspace_message(session_id, context);
+                }
                 // Read the position of the event stream before the command runs. Events
                 // after it can be in the response, but no event is missed.
                 // For `get_entries` the mark also has the pi queue at that position.
@@ -935,6 +945,16 @@ impl Core {
                         .is_ok_and(|r| r.get("success").and_then(Value::as_bool) != Some(false));
                     if !taken {
                         self.state.delegates.clear_links(session_id, delivery_id);
+                    }
+                }
+                if let Some(message_id) = &message_id {
+                    let taken = sent
+                        .as_ref()
+                        .is_ok_and(|r| r.get("success").and_then(Value::as_bool) != Some(false));
+                    if !taken {
+                        self.state
+                            .delegates
+                            .clear_workspace_message(session_id, message_id);
                     }
                 }
                 let r = sent.map(|response| RunnerToServer::RpcResult {

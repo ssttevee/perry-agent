@@ -1001,3 +1001,34 @@ pub struct ImportResponse {
     pub warnings: Vec<String>,
     pub source: ImportSource,
 }
+
+// ---- workspace links (WI-143, design-v9 section 3) ----
+//
+// All types of the links of workspaces are in this block.
+
+/// The other side of a workspace link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLinkWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub slug: String,
+}
+
+/// A link between two workspaces. `workspace` is the other workspace, seen from the workspace
+/// of the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLink {
+    pub id: WorkspaceLinkId,
+    pub workspace: WorkspaceLinkWorkspace,
+    pub created_by: UserId,
+    pub created_at: Timestamp,
+}
+
+/// Body of `POST /workspaces/{ws}/links`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceLinkRequest {
+    pub workspace_id: WorkspaceId,
+}
+
+/// Response of `GET /workspaces/{ws}/links`: `{items: [WorkspaceLink]}`.
+pub type WorkspaceLinkList = List<WorkspaceLink>;

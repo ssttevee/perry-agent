@@ -33,6 +33,7 @@ pub mod snapshot;
 pub mod stats;
 pub mod supervisor;
 pub mod terminal;
+pub mod workspace_messages;
 
 pub use backend::{AgentBackend, AgentSession, ArgsHook, EnvHook, EventStream, SessionConfig};
 pub use buffer::{EventBuffer, SeqEvent};

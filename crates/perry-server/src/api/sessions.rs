@@ -790,6 +790,9 @@ pub(crate) struct PromptExtras<'a> {
     pub files: &'a [db::Attachment],
     /// The prompt is a continue: keep the record of the loss until pi accepts it.
     pub keep_interruption: bool,
+    /// The prompt is a message from a linked workspace (WI-143). `text` is the content of the
+    /// message. The command to pi runs the extension command that makes the custom message.
+    pub workspace_message: Option<&'a perry_protocol::runner::WorkspaceMessageContext>,
 }
 
 /// [`send_prompt`] with the links of the prompt (WI-072). The runner takes the context out of
@@ -808,6 +811,7 @@ pub(crate) async fn send_prompt_with(
         links,
         files,
         keep_interruption,
+        workspace_message,
     } = extras;
     // Pi gets the text with the list of the files. The prompt record keeps the same text,
     // so that the UI can match it to the user message of the transcript.
@@ -826,6 +830,10 @@ pub(crate) async fn send_prompt_with(
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
     let mut command = json!({"type": "prompt", "message": text});
+    if let Some(message) = workspace_message {
+        command["message"] = json!(super::workspace_links::command_text(&message.delivery_id));
+        command[perry_protocol::runner::WORKSPACE_MESSAGE_COMMAND_KEY] = json!(message);
+    }
     match behavior {
         p::PromptBehavior::Prompt => {}
         p::PromptBehavior::Steer => command["streamingBehavior"] = json!("steer"),
