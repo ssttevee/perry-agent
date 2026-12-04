@@ -27,6 +27,7 @@ pub mod schedules;
 pub mod secrets;
 pub mod servers;
 pub mod updates;
+pub mod workspace_links;
 
 use crate::model::mailbox::WorkspaceKey;
 use crate::model::settings::{Caps, OverrideField, build_override_request, caps, error_text};
@@ -56,6 +57,7 @@ use schedules::SchedulesView;
 use secrets::SecretsView;
 use servers::ServersView;
 use updates::UpdatesView;
+use workspace_links::WorkspaceLinksView;
 
 /// What the settings pane shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,8 @@ pub enum Section {
     /// Workspace > General: name, runner state, recreate.
     WorkspaceGeneral,
     Members,
+    /// Workspace > Linked workspaces (WI-144).
+    LinkedWorkspaces,
     Projects,
     Schedules,
     /// Workspace > Pi settings: the form of the workspace layer (WI-058).
@@ -128,6 +132,7 @@ impl Section {
             Section::AppGeneral | Section::WorkspaceGeneral => "General",
             Section::Servers => "Servers",
             Section::Members => "Members",
+            Section::LinkedWorkspaces => "Linked workspaces",
             Section::Projects => "Projects",
             Section::Schedules => "Schedules",
             Section::PiSettings | Section::GlobalPiSettings => "Pi settings",
@@ -182,6 +187,7 @@ pub struct SettingsPane {
     show_list: bool,
     servers: Option<Entity<ServersView>>,
     members: Option<Entity<MembersView>>,
+    links: Option<Entity<WorkspaceLinksView>>,
     projects: Option<Entity<ProjectsView>>,
     schedules: Option<Entity<SchedulesView>>,
     /// The config files of the workspace.
@@ -248,6 +254,7 @@ impl SettingsPane {
             show_list: true,
             servers: None,
             members: None,
+            links: None,
             projects: None,
             schedules: None,
             config: None,
@@ -411,6 +418,7 @@ impl SettingsPane {
             let mut items = vec![
                 Section::WorkspaceGeneral,
                 Section::Members,
+                Section::LinkedWorkspaces,
                 Section::Projects,
                 Section::Schedules,
             ];
@@ -507,6 +515,7 @@ impl SettingsPane {
         self.server_build = None;
         self.servers = None;
         self.members = None;
+        self.links = None;
         self.projects = None;
         self.schedules = None;
         self.config = None;
@@ -551,6 +560,10 @@ impl SettingsPane {
         let write = caps.manage_content;
         if let Some(v) = &self.members {
             v.update(cx, |v, cx| v.set_caps(caps, cx));
+        }
+        if let Some(v) = &self.links {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_caps(caps, admin, cx));
         }
         if let Some(v) = &self.projects {
             v.update(cx, |v, cx| v.set_caps(caps, cx));
@@ -706,6 +719,10 @@ impl SettingsPane {
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::Members => self
                 .members
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::LinkedWorkspaces => self
+                .links
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::Projects => self
@@ -1047,6 +1064,15 @@ impl SettingsPane {
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.members = Some(view);
+            }
+            (Section::LinkedWorkspaces, Some(ctx), Some(ws)) if self.links.is_none() => {
+                let model = self.model.clone();
+                let admin = self.is_admin == Some(true);
+                let view =
+                    cx.new(|cx| WorkspaceLinksView::new(ctx, &model, ws, caps, admin, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.links = Some(view);
             }
             (Section::Projects, Some(ctx), Some(ws)) if self.projects.is_none() => {
                 let model = self.model.clone();
@@ -1805,6 +1831,9 @@ impl SettingsPane {
                         return self.render_workspace_general(stack, cx);
                     }
                     Section::Members => self.members.clone().map(IntoElement::into_any_element),
+                    Section::LinkedWorkspaces => {
+                        self.links.clone().map(IntoElement::into_any_element)
+                    }
                     Section::Projects => self.projects.clone().map(IntoElement::into_any_element),
                     Section::Schedules => self.schedules.clone().map(IntoElement::into_any_element),
                     Section::PiSettings => self.pi.clone().map(IntoElement::into_any_element),
@@ -1916,6 +1945,8 @@ mod runner_tests;
 mod tests;
 #[cfg(test)]
 mod update_tests;
+#[cfg(test)]
+mod workspace_links_tests;
 
 #[cfg(test)]
 impl SettingsPane {
@@ -1924,6 +1955,9 @@ impl SettingsPane {
     }
     pub(crate) fn test_members(&self) -> Option<Entity<MembersView>> {
         self.members.clone()
+    }
+    pub(crate) fn test_links(&self) -> Option<Entity<WorkspaceLinksView>> {
+        self.links.clone()
     }
     pub(crate) fn test_projects(&self) -> Option<Entity<ProjectsView>> {
         self.projects.clone()
