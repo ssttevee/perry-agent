@@ -39,6 +39,10 @@ Implement sections 2.1 and 2.2 of `docs/design-v10.md`: a private session is vis
 - Merge: `main` (WI-157) was merged. WI-157 added `Session.private`, the create fields and `private_sessions`. The merge kept its protocol text and removed my duplicate of `Session.private`.
 - Checks: `scripts/check-all.sh` on macOS (merged branch): all steps ok after the two migration lists got 156. Linux and Windows were not run (instruction).
 
+### Orchestrator checks after the merge
+
+- `main` at `b81e6256` (WI-156 and WI-157): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - A workspace owner cannot remove a private schedule of another user (for example after the user left). Add an admin path like the forced delete of a session.

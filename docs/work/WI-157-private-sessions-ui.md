@@ -50,6 +50,10 @@ Implement section 2.3 of `docs/design-v10.md`: a "Private" switch when a person 
 - Codex plan (gpt-6.1-terra, high): the plan matched the work. It said to hide the switch on an old server and to add a capability flag, which I did.
 - Codex review: 3 important findings, all fixed: a draft could change from private to shared without a word; the fixture did not filter resync and subscriptions; the capability flag did not notify the UI.
 
+### Orchestrator checks after the merge
+
+- `main` at `b81e6256` (WI-156 and WI-157): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - WI-156: set `private_sessions: true` in `GET /version`, map `sessions.private`, read `private` on both create requests and on `PATCH`.
