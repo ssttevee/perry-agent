@@ -1,0 +1,89 @@
+# Perry design, iteration 11: workspace data, SSH keys and dotfiles
+
+Status: plan (2026-12-04). This file adds to `docs/design.md` and `docs/design-v2.md` to `docs/design-v10.md`.
+
+## 1. Goal
+
+Agents in the workspace containers reported three problems:
+
+- The container has no space: all Docker data of the host is in one disk image, and the workspace volumes are in it too.
+- The container has no build tools (Rust).
+- The container cannot push to GitHub: no credentials.
+
+The tools come from the existing per-workspace image (`perry-workspace-dev`, design v8). The other two problems need new parts.
+
+### Decisions of the user (2026-12-04)
+
+| Question | Decision |
+|---|---|
+| More space for workspaces | A setting puts the data of each workspace (`/ws`) on a host folder, not in a Docker volume. |
+| Dev image | Perry Dev and Fabrum both use `perry-workspace-dev`. |
+| Credentials | SSH key management: generate and import, with or without a passphrase. Passkeys (FIDO keys) can come later. |
+| Who owns a key | Instance, workspace and user. |
+| Passphrase | Perry never stores it. The app asks the acting user when a key is needed. The unlocked key stays in an ssh-agent for a set time. |
+| Dotfiles | Files in `$HOME` of the container (for example `.gitconfig`, `.ssh/config`, `.npmrc`), at the instance and workspace levels. |
+| Agent tools | `perry_config` manages keys and dotfiles at the same levels. A private key is never read back. Import of a private key only in the app. |
+
+## 2. Workspace data on a host folder (WI-163)
+
+- New setting `[docker] workspace_data_dir` (env `PERRY_DOCKER_WORKSPACE_DATA_DIR`): a path on the Docker host. The default is empty: Docker volumes, as today.
+- When it is set, a new workspace container mounts `<dir>/<workspace id>` at `/ws` (a bind mount). The server makes the folder through the Docker API (a short helper container with the workspace image), because the server container cannot see the host path.
+- An existing workspace moves at its next re-creation (an image change, `recreate`, or an update): the helper copies the volume to the folder, checks the copy, and then the new container uses the folder. The old volume stays, so a rollback to an old server finds the old data (without the changes since the move). An admin removes old volumes later (a follow-up).
+- The inner Docker data (`/var/lib/docker` of the workspace, the `-docker` volume) stays a Docker volume, because overlay storage does not work on every host file system (for example a FUSE share).
+- The folder must be on a file system that keeps owners and modes (for example a direct disk path, not a FUSE share). The docs say this. The server checks at start that it can make a folder and set its mode, and logs an error if not.
+- The settings show the data place of each workspace (volume or folder).
+
+## 3. SSH keys (WI-164, WI-165)
+
+### 3.1 Data
+
+- A key is a secret (the existing `secrets` table, scopes `global`, `workspace`, `user`) with the reserved name `ssh.<name>`. The value is the private key in OpenSSH format, encrypted as all secrets. A second row of metadata (or a new table `ssh_keys`, decided by WI-164) has the name, the type, the public key, the fingerprint, `has_passphrase`, and the times.
+- Generate: the server makes an `ed25519` key, with an optional passphrase that the user gives in the app at that time. The answer has the public key, so the user can paste it into GitHub. The passphrase is not stored.
+- Import: the user pastes a private key in the app. A key with a passphrase stays encrypted. The server reads the public part (it can do this without the passphrase for OpenSSH keys) and checks the format. A key in another format is refused with a clear text.
+- The public key and the fingerprint are readable for all who can see the level. The private key is never sent back by any route.
+
+### 3.2 Which keys a session gets
+
+- All sessions of a workspace: the instance keys and the workspace keys. A workspace key with the same name replaces an instance key.
+- A private session (`docs/design-v10.md` section 2) also gets the user keys of its owner. A shared session never gets a user key.
+- The runner starts an ssh-agent for the workspace (instance and workspace keys) and a separate agent for each private session that has user keys. Each pi process, terminal and session command gets `SSH_AUTH_SOCK` of its agent. A key without a passphrase is added to the agent when the runner gets it. A key with a passphrase is added only after an unlock (3.3).
+- `~/.ssh/known_hosts` has the host keys of github.com, gitlab.com and codeberg.org by default (from a file in the image). A dotfile (section 4) can add more. `StrictHostKeyChecking` stays on.
+
+### 3.3 Passphrase dialog
+
+- When ssh needs a key that is locked, the runner asks the server (through a helper that ssh starts as `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`, or through the agent confirm path; WI-164 decides). The server shows a password dialog to the acting user (`docs/design-v10.md` section 3) through the same server-made `ui_request` as the confirmation of agent actions (WI-158), with a `password` flag so that the client hides the input. An old client shows a plain input; the dialog text says so.
+- Only the acting user can answer. A wrong passphrase gives a second try, then an error. No answer in 5 minutes: the ssh command fails.
+- The unlocked key stays in the agent for the time of the setting `unlock_ttl` (default 1 hour, `ssh-add -t`). The passphrase is never written to disk, the database or a log.
+
+### 3.4 Clients (WI-165)
+
+- Settings > Instance > SSH keys (admins), Settings > workspace > SSH keys (owners), and Settings > Account > SSH keys (each user).
+- Each page: the list (name, type, fingerprint, passphrase yes or no, public key with a copy button), "Generate", "Import", "Delete".
+- The password dialog: a hidden input for a `ui_request` with the `password` flag.
+
+## 4. Dotfiles (WI-166, WI-167)
+
+- A dotfile is a file with a path under `$HOME` (for example `.gitconfig`, `.ssh/config`, `.config/gh/config.yml`), at the instance or workspace level. A workspace file with the same path replaces the instance file. A workspace can hide an instance file with an empty "unset" entry.
+- Storage: the config file storage of the layers with a new kind or prefix (WI-166 decides), with revisions and `If-Match`, as the layer files.
+- The runner writes the merged files into `$HOME` at each start and after each change, with mode 0600 for files under `.ssh/` and 0644 for the others. A file that Perry wrote and that has no entry now is removed. Perry does not touch files that it did not write.
+- Paths: relative, no `..`, at most 256 KiB for a file, at most 100 files. Perry refuses paths that it owns: `.ssh/known_hosts` is merged (the Perry default plus the dotfile), and the git credential files and `GH_CONFIG_DIR` of `docs/design.md` stay as they are.
+- Git author: the runner sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` for each pi process from the profile of the acting user (display name and email), unless the environment settings of `docs/design-v9.md` section 11 set them. A dotfile `.gitconfig` can set a default for commits without a user.
+- Clients (WI-167): Settings > Instance > Dotfiles and Settings > workspace > Dotfiles, with the same editor as the config files, and the effective list with the source of each file.
+
+## 5. Agent tools (WI-168)
+
+New areas of `perry_config` (`docs/design-v10.md` section 6), with the levels of section 4.1 of design v10 (as `secrets`):
+
+- `ssh_keys`: `list` (name, type, fingerprint, public key, `has_passphrase`), `generate` (`name`, `level`; no passphrase from a tool, because a passphrase in a transcript adds nothing; the answer has the public key), `delete`. No `import`: a private key never goes through a transcript. The `user` level works only in a private session of that user.
+- `dotfiles`: `list`, `read`, `write`, `delete`, like `files`, with the diff in the dialog.
+
+## 6. Work items
+
+| Item | Content | Depends on |
+|---|---|---|
+| WI-163 | Workspace data on a host folder | – |
+| WI-164 | SSH keys: server, runner, agents, passphrase dialog | 158 |
+| WI-165 | SSH keys: clients and the password dialog | the API of 164 |
+| WI-166 | Dotfiles: server, runner, git author | – |
+| WI-167 | Dotfiles: clients | the API of 166 |
+| WI-168 | `perry_config` areas `ssh_keys` and `dotfiles` | 164, 166 |
