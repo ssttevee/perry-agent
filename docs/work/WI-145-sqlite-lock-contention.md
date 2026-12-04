@@ -1,6 +1,6 @@
 # WI-145: "database is locked" during a large import
 
-- Status: todo
+- Status: in-progress
 - Wave: 47
 - Depends on: –
 - Path: `crates/perry-server/src/db/` (`mod.rs` pool options, all `pool.begin()` call sites, `sessions.rs` `create_imported_session`), `crates/perry-server/src/api/imports.rs`
