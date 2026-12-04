@@ -2169,6 +2169,7 @@ impl ClientStore {
     }
 }
 
+mod dotfiles;
 mod executors;
 mod extensions;
 mod fork;

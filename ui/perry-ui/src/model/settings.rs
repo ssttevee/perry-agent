@@ -532,23 +532,32 @@ impl Editor {
     /// A new file got a 412 and a reload shows that the path exists now: the editor becomes the
     /// editor of that file. The text of the user stays, and the next save replaces the file.
     pub fn adopt_existing(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
-        self.path = file.path.clone();
+        self.adopt_existing_raw(&file.path, &file.content, file.revision, text_now);
+    }
+
+    /// Like `adopt_existing`, for a file that is not a `ConfigFile` (a dotfile).
+    pub fn adopt_existing_raw(&mut self, path: &str, content: &str, revision: u64, text_now: &str) {
+        self.path = path.to_owned();
         self.original = Some(String::new());
-        self.take_server(file, text_now);
+        self.take_server_raw(content, revision, text_now);
     }
 
     /// The server version after a conflict (or any reload): take its revision and its content as
     /// the saved state. The text of the user stays in the editor field, so that the user can
     /// save it over the new version, or revert to the new version.
     pub fn take_server(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
+        self.take_server_raw(&file.content, file.revision, text_now);
+    }
+
+    /// Like `take_server`, for a file that is not a `ConfigFile` (a dotfile).
+    pub fn take_server_raw(&mut self, content: &str, revision: u64, text_now: &str) {
         if self.is_new() {
             return;
         }
-        let differs = file.content != text_now;
         self.recreate = false;
-        self.revision = file.revision;
-        self.original = Some(file.content.clone());
-        self.server_changed = differs;
+        self.revision = revision;
+        self.original = Some(content.to_owned());
+        self.server_changed = content != text_now;
         self.conflict = false;
     }
 

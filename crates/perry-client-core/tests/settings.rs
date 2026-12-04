@@ -834,3 +834,116 @@ fn ssh_key_request_debug_hides_the_secret() {
     let text = format!("{g:?} {i:?}");
     assert!(!text.contains("test-pass-phrase") && !text.contains("test-private-key-text"));
 }
+
+fn dotfile_json(path: &str, content: &str, revision: u64) -> Value {
+    json!({"path": path, "content": content, "revision": revision,
+           "updated_at": "2026-01-01T00:00:00Z"})
+}
+
+#[tokio::test]
+async fn dotfile_routes_encode_the_path_and_send_the_conditions() {
+    use perry_client_core::http::DotfileLevel;
+    let levels = [
+        (
+            DotfileLevel::Global,
+            "/api/v1/config/global/dotfiles".to_owned(),
+        ),
+        (
+            DotfileLevel::Workspace(ws()),
+            format!("/api/v1/workspaces/{}/dotfiles", id(1)),
+        ),
+    ];
+    for (level, base) in levels {
+        let file = format!("{base}/.config/my%20tool/a.yml");
+        let s = setup(vec![
+            (
+                &format!("PUT {file}"),
+                200,
+                Some("pending"),
+                dotfile_json(".config/my tool/a.yml", "x", 3),
+            ),
+            (&format!("DELETE {file}"), 204, Some("ok"), Value::Null),
+        ])
+        .await;
+        let path = ".config/my tool/a.yml";
+        let cases = [
+            (ConfigWrite::Any, None, None),
+            (ConfigWrite::Create, None, Some("*")),
+            (ConfigWrite::Replace(7), Some("7"), None),
+        ];
+        for (when, if_match, if_none) in cases {
+            let saved = s
+                .store
+                .put_dotfile(s.server, level, path, "", when)
+                .await
+                .unwrap();
+            assert_eq!(saved.sync, SyncState::Pending);
+            assert_eq!(saved.value.revision, 3);
+            let (method, uri, body) = last(&s);
+            assert_eq!(method, "PUT");
+            assert!(uri.ends_with("/.config/my%20tool/a.yml"));
+            // An empty file is a file: `content` is present and empty.
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap(),
+                json!({"content": "", "unset": false})
+            );
+            let sent = s.shared.lock().unwrap().sent.last().unwrap().0.clone();
+            assert_eq!(sent.get("if-match").map(|v| v.to_str().unwrap()), if_match);
+            assert_eq!(
+                sent.get("if-none-match").map(|v| v.to_str().unwrap()),
+                if_none
+            );
+        }
+        let sync = s.store.delete_dotfile(s.server, level, path).await.unwrap();
+        assert_eq!(sync, SyncState::Ok);
+    }
+}
+
+#[tokio::test]
+async fn dotfile_unset_lists_and_a_412() {
+    let base = format!("/api/v1/workspaces/{}/dotfiles", id(1));
+    let s = setup(vec![
+        (
+            &format!("GET {base}"),
+            200,
+            None,
+            json!({"items": [{"path": ".npmrc", "unset": true, "revision": 2,
+                              "updated_at": "2026-01-01T00:00:00Z"}],
+                   "inherited": [{"path": ".npmrc", "content": "a"}],
+                   "effective": [{"path": ".gitconfig", "content": "b", "source": "instance"}]}),
+        ),
+        (
+            &format!("PUT {base}/.npmrc"),
+            412,
+            None,
+            json!({"code": "precondition_failed", "message": "revision"}),
+        ),
+        (
+            "GET /api/v1/config/global/dotfiles",
+            200,
+            None,
+            json!({"items": [dotfile_json(".gitconfig", "b", 1)]}),
+        ),
+    ])
+    .await;
+    let all = s.store.workspace_dotfiles(s.server, ws()).await.unwrap();
+    assert!(all.items[0].unset && all.items[0].content.is_none());
+    assert_eq!(all.inherited.len(), 1);
+    assert_eq!(
+        all.effective[0].source,
+        perry_protocol::dotfiles::DotfileSource::Instance
+    );
+    assert_eq!(s.store.global_dotfiles(s.server).await.unwrap().len(), 1);
+
+    let err = s
+        .store
+        .unset_dotfile(s.server, ws(), ".npmrc", ConfigWrite::Replace(1))
+        .await
+        .unwrap_err();
+    assert!(err.is_precondition_failed());
+    let (_, _, body) = last(&s);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"content": null, "unset": true})
+    );
+}

@@ -17,6 +17,7 @@
 
 pub mod common;
 pub mod config;
+pub mod dotfiles;
 pub mod env;
 pub mod extensions;
 pub mod members;
@@ -42,6 +43,7 @@ use crate::widgets::input::{Submitted, focus_input};
 use crate::widgets::{Kind, TextInput, button};
 use common::{Ctx, Flash, SectionEvent, choice, muted, spawn_op};
 use config::ConfigView;
+use dotfiles::DotfilesView;
 use env::{EnvLevel, EnvView};
 use extensions::ExtensionsView;
 use gpui::{
@@ -49,7 +51,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use members::MembersView;
-use perry_client_core::http::SshKeyLevel;
+use perry_client_core::http::{DotfileLevel, SshKeyLevel};
 use perry_client_core::{ConfigTarget, ServerId, SessionKey};
 use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
@@ -123,6 +125,10 @@ pub enum Section {
     SshKeys,
     /// Instance > SSH keys (instance admins, WI-165).
     GlobalSshKeys,
+    /// Workspace > Dotfiles (owners and admins read and write, WI-167).
+    Dotfiles,
+    /// Instance > Dotfiles (instance admins, WI-167).
+    GlobalDotfiles,
     /// Account > SSH keys: the keys of the signed-in user on the server of the target (WI-165).
     AccountSshKeys,
     /// Instance > Pi settings: the form of the global layer (instance admins).
@@ -157,6 +163,7 @@ impl Section {
             Section::Environment | Section::GlobalEnvironment => "Environment",
             Section::Secrets => "Secrets",
             Section::SshKeys | Section::GlobalSshKeys | Section::AccountSshKeys => "SSH keys",
+            Section::Dotfiles | Section::GlobalDotfiles => "Dotfiles",
             Section::GlobalConfig => "Config files",
             Section::GlobalRunners => "Executors",
             Section::GlobalUpdates => "Updates",
@@ -173,6 +180,7 @@ impl Section {
                 | Section::GlobalExtensions
                 | Section::GlobalEnvironment
                 | Section::GlobalSshKeys
+                | Section::GlobalDotfiles
                 | Section::GlobalRunners
                 | Section::GlobalUpdates
         )
@@ -239,6 +247,9 @@ pub struct SettingsPane {
     /// The Environment page of the workspace and of the instance (WI-150).
     env: Option<Entity<EnvView>>,
     global_env: Option<Entity<EnvView>>,
+    /// The Dotfiles pages of the workspace and of the instance (WI-167).
+    dotfiles: Option<Entity<DotfilesView>>,
+    global_dotfiles: Option<Entity<DotfilesView>>,
     flash: Option<Flash>,
     /// The workspace switcher popover in the navigation.
     switcher_open: bool,
@@ -304,6 +315,8 @@ impl SettingsPane {
             account_ssh: None,
             env: None,
             global_env: None,
+            dotfiles: None,
+            global_dotfiles: None,
             flash: None,
             switcher_open: false,
             switcher_filter,
@@ -447,6 +460,10 @@ impl SettingsPane {
                 .into_iter()
                 .flatten()
                 .any(|c| c.read(cx).is_dirty(cx))
+            || [&self.dotfiles, &self.global_dotfiles]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).is_dirty(cx))
     }
 
     /// The navigation, in this order: the workspace of the target, the instance group for an
@@ -474,6 +491,10 @@ impl SettingsPane {
                 items.push(Section::Secrets);
             }
             items.push(Section::SshKeys);
+            // A dotfile can hold a token: owners and admins read it too.
+            if self.caps(cx).manage_members {
+                items.push(Section::Dotfiles);
+            }
             groups.push(NavGroup {
                 title: ws.name,
                 items,
@@ -502,6 +523,7 @@ impl SettingsPane {
                     Section::GlobalConfig,
                     Section::GlobalEnvironment,
                     Section::GlobalSshKeys,
+                    Section::GlobalDotfiles,
                     Section::GlobalRunners,
                     Section::GlobalUpdates,
                 ],
@@ -549,6 +571,7 @@ impl SettingsPane {
         }
         self.workspace(cx).is_some()
             && (section != Section::Secrets || self.caps(cx).manage_secrets)
+            && (section != Section::Dotfiles || self.caps(cx).manage_members)
             && (!matches!(section, Section::PiSettings | Section::ModelProviders)
                 || self.caps(cx).manage_content)
     }
@@ -593,6 +616,8 @@ impl SettingsPane {
         self.account_ssh = None;
         self.env = None;
         self.global_env = None;
+        self.dotfiles = None;
+        self.global_dotfiles = None;
         self.child_subs.clear();
         self.renaming = None;
         self.editing_override = None;
@@ -683,6 +708,21 @@ impl SettingsPane {
         if let Some(v) = &self.global_env {
             let admin = self.is_admin == Some(true);
             v.update(cx, |v, cx| v.set_can_write(admin, cx));
+        }
+        // The instance files can hold tokens. A user who is not an admin gets no loaded data.
+        if self.is_admin == Some(false) {
+            self.global_dotfiles = None;
+        } else if let Some(v) = &self.global_dotfiles {
+            v.update(cx, |v, cx| v.set_can_write(true, cx));
+        }
+        // The dotfiles can hold tokens. A role without the right gets no loaded data.
+        if !caps.manage_members {
+            self.dotfiles = None;
+            if self.section == Section::Dotfiles {
+                self.section = Section::WorkspaceGeneral;
+            }
+        } else if let Some(v) = &self.dotfiles {
+            v.update(cx, |v, cx| v.set_can_write(true, cx));
         }
         // The secrets page goes away when the role loses the right.
         if self.section == Section::Secrets && !caps.manage_secrets {
@@ -852,6 +892,14 @@ impl SettingsPane {
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::GlobalEnvironment => self
                 .global_env
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Dotfiles => self
+                .dotfiles
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::GlobalDotfiles => self
+                .global_dotfiles
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::GlobalRunners => self
@@ -1322,6 +1370,24 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.env = Some(view);
             }
+            (Section::Dotfiles, Some(ctx), Some(ws))
+                if self.dotfiles.is_none() && caps.manage_members =>
+            {
+                let level = DotfileLevel::Workspace(ws);
+                let view = cx.new(|cx| DotfilesView::new(ctx, level, true, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.dotfiles = Some(view);
+            }
+            (Section::GlobalDotfiles, Some(ctx), _)
+                if self.global_dotfiles.is_none() && self.is_admin == Some(true) =>
+            {
+                let level = DotfileLevel::Global;
+                let view = cx.new(|cx| DotfilesView::new(ctx, level, true, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.global_dotfiles = Some(view);
+            }
             (Section::GlobalEnvironment, Some(ctx), _)
                 if self.global_env.is_none() && self.is_admin == Some(true) =>
             {
@@ -1382,6 +1448,15 @@ impl SettingsPane {
                 _ => None,
             };
             if let Some(v) = env {
+                v.update(cx, |v, cx| v.refresh_if_clean(window, cx));
+            }
+            // The files can change in the meantime. Load again when the page opens.
+            let dot = match section {
+                Section::Dotfiles => self.dotfiles.clone(),
+                Section::GlobalDotfiles => self.global_dotfiles.clone(),
+                _ => None,
+            };
+            if let Some(v) = dot {
                 v.update(cx, |v, cx| v.refresh_if_clean(window, cx));
             }
         }
@@ -1988,6 +2063,15 @@ impl SettingsPane {
                 .into_any_element(),
                 (None, _) => loading(cx),
             },
+            Section::GlobalDotfiles => match (self.is_admin, &self.global_dotfiles) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => muted(
+                    "Only instance admins can read or change the Instance dotfiles.",
+                    cx,
+                )
+                .into_any_element(),
+                (None, _) => loading(cx),
+            },
             Section::GlobalSshKeys => match (self.is_admin, &self.global_ssh) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted("Only instance admins can change the Instance SSH keys.", cx)
@@ -2030,6 +2114,9 @@ impl SettingsPane {
                     Section::Environment => self.env.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
                     Section::SshKeys => self.ssh.clone().map(IntoElement::into_any_element),
+                    Section::Dotfiles if self.caps(cx).manage_members => {
+                        self.dotfiles.clone().map(IntoElement::into_any_element)
+                    }
                     _ => None,
                 }
                 .unwrap_or_else(|| loading(cx))
@@ -2121,6 +2208,8 @@ impl Render for SettingsPane {
 }
 
 #[cfg(test)]
+mod dotfiles_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod ext_tests;
@@ -2195,6 +2284,13 @@ impl SettingsPane {
     }
     pub(crate) fn test_global(&self) -> Option<Entity<ConfigView>> {
         self.global.clone()
+    }
+    pub(crate) fn test_dotfiles(&self, section: Section) -> Option<Entity<DotfilesView>> {
+        match section {
+            Section::Dotfiles => self.dotfiles.clone(),
+            Section::GlobalDotfiles => self.global_dotfiles.clone(),
+            _ => None,
+        }
     }
     pub(crate) fn test_ssh(&self, section: Section) -> Option<Entity<SshKeysView>> {
         match section {

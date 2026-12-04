@@ -767,7 +767,8 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
             Section::Config,
             Section::Environment,
             Section::Secrets,
-            Section::SshKeys
+            Section::SshKeys,
+            Section::Dotfiles
         ]
     );
     // The default page of a workspace is its General page, and the global page is closed.
