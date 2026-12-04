@@ -89,6 +89,42 @@ The code is in `crates/perry-server/src/docker/` (`data_dir.rs` has the helper s
 - Git author: the runner sets `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` for each pi process from the profile of the acting user (display name and email), unless the environment settings of `docs/design-v9.md` section 11 set them. A dotfile `.gitconfig` can set a default for commits without a user.
 - Clients (WI-167): Settings > Instance > Dotfiles and Settings > workspace > Dotfiles, with the same editor as the config files, and the effective list with the source of each file.
 
+### 4.1 Decisions of WI-166
+
+The code is in `crates/perry-server` (`db/dotfiles.rs`, `layers/dotfiles.rs`, `api/dotfiles.rs`, `api/git_author.rs`), `crates/perry-protocol/src/dotfiles.rs` and `crates/perry-runner/src/daemon/dotfiles.rs`. The clients (WI-167) use the routes below. A Codex plan and a Codex review checked the work.
+
+**Storage.** Migration `0166_dotfiles.sql` adds the table `dotfiles` (`id`, `workspace_id` NULL for the instance, `path`, `content` NULL for an unset entry, `unset`, `updated_by`, `updated_at`, `revision`). It does not use `config_files`: the layer builder would copy a prefix of that table into the agent dir. The revision comes from the same counter as the config files, so `If-Match` works for one file. The unique indexes ignore ASCII case, because macOS and Windows fold case. An unset entry exists at the workspace level only.
+
+**Routes.** `GET /config/global/dotfiles` (a list of files), `GET|PUT|DELETE /config/global/dotfiles/{path}`, `GET /workspaces/{ws}/dotfiles` and `GET|PUT|DELETE /workspaces/{ws}/dotfiles/{path}`. The path is the path under `$HOME` (it can have `/`).
+
+- A file is `{path, content?, unset?, revision, updated_by?, updated_at}`. An unset entry has `unset: true` and no `content`. An empty file has `content: ""`.
+- `PUT` takes `{content}` or `{unset: true}` (workspace level only), never both. `If-Match: <revision>` replaces a known version. `If-None-Match: *` creates only. A failed condition gives 412, as for the config files.
+- `GET /workspaces/{ws}/dotfiles` gives `{items, inherited, effective}`. `items` are the entries of the workspace. `inherited` are the instance files `{path, content}`. `effective` are the files that the runner writes: `{path, content, source}` with `source` `instance` or `workspace`. All lists are sorted by path.
+- Errors (400): `invalid_path`, `reserved_path`, `invalid_content`, `too_many`, `path_conflict`. The `PUT` and `DELETE` answers have the header `x-perry-sync` (`ok` or `pending`).
+- Rights: the instance level is for instance admins. The workspace level is for owners and admins (`Action::ManageDotfiles`), **for reads too**. A dotfile can hold a token (`.npmrc`) and can change what each command does. The routes of the config files let every member read, so this is a choice for more safety.
+
+**Rules (shared code, `perry_protocol::dotfiles`).** A path has at most 256 bytes and 8 parts. A part is not empty, `.` or `..`, and has no `\`, `:` or control character. A part does not end with a dot or a space and is not a Windows device name. The runner checks the same rules again. A file has at most 256 KiB and no NUL character. A level has at most 100 files, and so has the effective set of a workspace. A path must not be a file and the folder of another path. Two paths that differ only in case are one path. Perry owns `.config/git-credentials`, `.config/gh` and `.perry` (with any case); `.ssh/known_hosts` is allowed and merged. A write checks the effective set of the workspace. A write at the instance level checks each workspace that has its own files. The server holds one lock for all dotfile writes.
+
+**Merge.** A workspace file replaces the instance file of the same path (case ignored). A workspace unset entry removes it for that workspace.
+
+**Push.** The new runner message `sync_dotfiles {files}` carries the full effective set. It is a separate message and not a field of `sync_config`: the interface of `sync_config` stays as it is. `push_workspace` sends it after `sync_config`, so a connect and each change deliver it. A set that breaks a rule is not sent, and the push fails with a text (`x-perry-sync: pending`). An older runner answers `unsupported`. The server then counts the push as done.
+
+**Runner.** `DaemonConfig.home_dir` (`HOME`) is the target. Without it, an empty set is accepted and a set with files fails. The rules of the write are in the text of `daemon/dotfiles.rs`:
+
+- A manifest on the volume (`<ws root>/.perry/dotfiles.json`) lists the files that Perry wrote, with the SHA-256 of the content (never the content). Perry writes it before and after the write of the files, so a crash leaves a file that Perry still owns.
+- A file that is not in the manifest is never removed. It is also not replaced, unless it has the wanted content (Perry adopts it). Otherwise the push reports the path as an error, and the other files are still written.
+- A removed entry removes the file only when the content is still what Perry wrote. A file that someone changed stays. Folders stay.
+- A file whose last written content is the wanted content is not written again. A change that an agent makes in a dotfile stays until the entry changes.
+- Each parent folder is checked one part at a time. A symbolic link or a file in the way is an error. A target that is a link or a folder is never written. The write uses a temporary file with `create_new` and a rename. The modes are 0600 under `.ssh/` (the folder `.ssh` gets 0700) and 0644 elsewhere (Unix only). The race between the check and the write is not closed. A process in the container has the rights of the runner user anyway.
+- `.ssh/known_hosts`: when the set has it and the image has the default file (`PERRY_KNOWN_HOSTS_DEFAULT`, default `/opt/perry/ssh/known_hosts`), the result is the default and then the dotfile. Without the default file, the result is the dotfile. Without the dotfile, Perry writes nothing: the default file belongs to the image (WI-164). **WI-164 must use this path or set the variable.**
+
+**Git author.** The server adds `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` to the `env` of each `start_session` and `fork_session` (new sessions, restarts, forks, side chats and delegates). It uses the acting user of `docs/design-v10.md` section 3 (the owner of a private session, else the user of the last prompt, else the creator) and the display name and email of the profile. A name that the effective environment settings have is not added, so the settings win for each variable. A missing name or email is left out: Perry does not make one up. The runner needs no change, because the runner already gives the `start_session` environment to the process.
+
+- Limit: the environment of a process cannot change. A shared session that gets a prompt from another user keeps the author of its process until the process starts again.
+- Limit: the author applies to pi processes only. A terminal and a command that the runner starts have no author variables; the dotfile `.gitconfig` can give a default.
+
+**Not done (follow-ups).** A client event for dotfile changes (as `EnvSettingsChanged`). A removal of the empty folders that Perry made. A check against a race on the parent folders with `openat`. The author of a shared session for a prompt from another user without a restart.
+
 ## 5. Agent tools (WI-168)
 
 New areas of `perry_config` (`docs/design-v10.md` section 6), with the levels of section 4.1 of design v10 (as `secrets`):

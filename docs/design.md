@@ -611,6 +611,10 @@ GET             /config/global/files
 GET|PUT|DELETE  /config/global/files/{path}
 GET             /workspaces/{ws}/config/files
 GET|PUT|DELETE  /workspaces/{ws}/config/files/{path}
+GET             /config/global/dotfiles             instance admins (WI-166, design v11 section 4)
+GET|PUT|DELETE  /config/global/dotfiles/{path}
+GET             /workspaces/{ws}/dotfiles           owners and admins; the entries, the inherited files and the effective files
+GET|PUT|DELETE  /workspaces/{ws}/dotfiles/{path}
 GET             /config/global/secrets              names only, never values; instance admins (WI-139)
 PUT|DELETE      /config/global/secrets/{name}      instance admins (WI-139)
 GET             /workspaces/{ws}/secrets            names only, never values
@@ -636,6 +640,7 @@ Runner protocol (server to runner WebSocket, JSON):
 
 - Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `list_provider_models {base_url, api_key?}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
+- `sync_dotfiles {files}` (WI-166) carries the full effective set of dotfiles. The server sends it after `sync_config` in each push. A runner that is older answers `unsupported`, and the push still counts as done. The rules are in `docs/design-v11.md`, section 4.1.
 - Runner to server: `hello_ack {runner_version, protocol, boot_id}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`, `terminal_replay`, `terminal_output`, `terminal_exited`, `request {rid, body}`.
 - `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status`, `initial_commit` and `checkout` (the result has `commit`). Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`, `branch_missing`, `dirty_tree`, `branch_in_use`.
 - `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
