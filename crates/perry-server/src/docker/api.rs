@@ -85,6 +85,37 @@ impl std::fmt::Debug for ContainerSpec {
     }
 }
 
+/// Where the `/ws` mount of a container comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsMount {
+    /// A Docker volume, with its name.
+    Volume(String),
+    /// A folder of the Docker host, with its path.
+    Folder(String),
+}
+
+/// What to run in a helper container (WI-163). The helper runs one command with the image
+/// entrypoint replaced, on no network, without privileges. Docker removes it afterwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperSpec {
+    pub name: String,
+    pub image: String,
+    /// The command with its arguments. It replaces the entrypoint of the image.
+    pub command: Vec<String>,
+    /// `KEY=value` entries.
+    pub env: Vec<String>,
+    /// `source:/path[:ro]` entries.
+    pub binds: Vec<String>,
+}
+
+/// The end of a helper container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperResult {
+    pub exit_code: i64,
+    /// The last part of the output (standard output and standard error).
+    pub output: String,
+}
+
 /// A container that exists.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ContainerInfo {
@@ -99,6 +130,8 @@ pub struct ContainerInfo {
     /// `KEY=value` entries. Empty when the source does not give them (list calls).
     pub env: Vec<String>,
     pub running: bool,
+    /// The source of the `/ws` mount. `None` when the source does not give it (list calls).
+    pub ws_mount: Option<WsMount>,
 }
 
 impl std::fmt::Debug for ContainerInfo {
@@ -200,6 +233,13 @@ pub trait DockerApi: Send + Sync {
     }
     /// Send SIGKILL to a container.
     async fn kill_container(&self, _id: &str) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+
+    /// Run a helper container to its end and remove it (WI-163). The local image must exist.
+    /// A command that fails gives `Ok` with its exit code. An error means that Docker could not
+    /// run the helper.
+    async fn run_helper(&self, _spec: &HelperSpec) -> Result<HelperResult, DockerError> {
         Err(unsupported())
     }
 }

@@ -47,6 +47,11 @@ pub trait WorkspaceHost: Send + Sync + 'static {
         None
     }
 
+    /// Where `/ws` of the runner container is. `None` if the host cannot tell (the default body).
+    fn data_place(&self, _workspace_id: &str) -> Option<perry_protocol::DataPlace> {
+        None
+    }
+
     /// Change the instance default workspace image (an update does this, WI-114). The default
     /// body does nothing.
     fn set_default_workspace_image(&self, _image: &str) {}
@@ -137,6 +142,14 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn runner_image_outdated(&self, id: &str) -> Option<bool> {
         self.runtime.runner_image_outdated(id).await
+    }
+
+    fn data_place(&self, id: &str) -> Option<perry_protocol::DataPlace> {
+        use crate::docker::WsMount;
+        self.runtime.ws_mount(id).map(|m| match m {
+            WsMount::Volume(_) => perry_protocol::DataPlace::Volume,
+            WsMount::Folder(_) => perry_protocol::DataPlace::Folder,
+        })
     }
 
     async fn recover(&self, id: &str) -> Result<bool, HostError> {

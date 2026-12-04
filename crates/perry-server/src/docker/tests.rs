@@ -24,6 +24,12 @@ struct FakeState {
     missing_images: Vec<String>,
     /// Volumes that a container uses. `remove_volume` refuses them.
     volumes_in_use: Vec<String>,
+    /// The helper containers that ran, in order.
+    helpers: Vec<HelperSpec>,
+    /// The exit codes of the next helper runs, first first. An empty list means exit 0.
+    helper_exits: Vec<i64>,
+    /// Make `run_helper` fail as if Docker could not run it.
+    helper_error: bool,
 }
 
 #[derive(Default)]
@@ -195,6 +201,17 @@ impl DockerApi for FakeDocker {
             labels: spec.labels.clone(),
             env: spec.env.clone(),
             running: false,
+            ws_mount: spec
+                .binds
+                .iter()
+                .find_map(|b| b.strip_suffix(":/ws"))
+                .map(|src| {
+                    if src.starts_with('/') {
+                        WsMount::Folder(src.to_owned())
+                    } else {
+                        WsMount::Volume(src.to_owned())
+                    }
+                }),
         };
         s.containers.insert(spec.name.clone(), (info, spec.clone()));
         Ok(id)
@@ -220,6 +237,7 @@ impl DockerApi for FakeDocker {
             .filter(|(c, _)| matches(&c.labels, labels))
             .map(|(c, _)| ContainerInfo {
                 env: Vec::new(),
+                ws_mount: None,
                 ..c.clone()
             })
             .collect())
@@ -251,6 +269,23 @@ impl DockerApi for FakeDocker {
             }
         }
         Err(DockerError::NotFound)
+    }
+    async fn run_helper(&self, spec: &HelperSpec) -> Result<HelperResult, DockerError> {
+        self.log(format!("run_helper {}", spec.name));
+        let mut s = self.state.lock().unwrap();
+        s.helpers.push(spec.clone());
+        if s.helper_error {
+            return Err(DockerError::Other("cannot run the helper".into()));
+        }
+        let exit_code = if s.helper_exits.is_empty() {
+            0
+        } else {
+            s.helper_exits.remove(0)
+        };
+        Ok(HelperResult {
+            exit_code,
+            output: format!("helper output {exit_code}"),
+        })
     }
     async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
         self.log(format!("remove_container {id}"));
@@ -1320,6 +1355,7 @@ async fn recreate_does_not_touch_a_foreign_container() {
             labels: Labels::new(),
             env: vec![],
             running: true,
+            ws_mount: None,
         };
         let spec = ContainerSpec {
             name: name.clone(),
@@ -2150,4 +2186,350 @@ async fn a_new_default_image_reaches_a_workspace_without_an_override_at_its_next
     e.rt.recreate(&id).await.unwrap();
     let (info, _) = e.docker.container(&container_name(&id)).unwrap();
     assert_eq!(info.image, "perry-workspace-dev:dev");
+}
+
+// ---- WI-163: workspace data on a host folder ----
+
+const DATA_DIR: &str = "/srv/perry/workspaces";
+
+fn folder_config() -> DockerConfig {
+    DockerConfig {
+        workspace_data_dir: format!("{DATA_DIR}/"),
+        ..config()
+    }
+}
+
+impl FakeDocker {
+    fn helpers(&self) -> Vec<HelperSpec> {
+        self.state.lock().unwrap().helpers.clone()
+    }
+    fn set_helper_exits(&self, exits: &[i64]) {
+        self.state.lock().unwrap().helper_exits = exits.to_vec();
+    }
+}
+
+fn script_of(h: &HelperSpec) -> &str {
+    h.command.last().unwrap()
+}
+
+#[tokio::test]
+async fn no_setting_keeps_the_volume_and_runs_no_helper_for_a_new_workspace() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(e.docker.helpers().is_empty());
+    let (_, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("perry-ws-{id}-data:/ws"));
+    assert_eq!(
+        e.rt.ws_mount(&id),
+        Some(WsMount::Volume(format!("perry-ws-{id}-data")))
+    );
+}
+
+#[tokio::test]
+async fn no_setting_checks_an_old_volume_for_a_move_marker() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // A new container for an old volume: the helper reads the marker (read only).
+    e.docker.state.lock().unwrap().containers.clear();
+    e.rt.ensure_running(&id).await.unwrap();
+    let helpers = e.docker.helpers();
+    assert_eq!(helpers.len(), 1);
+    assert_eq!(
+        helpers[0].binds,
+        vec![format!("perry-ws-{id}-data:/src:ro")]
+    );
+    // The volume says that the data moved: the container is not created.
+    e.docker.state.lock().unwrap().containers.clear();
+    e.docker.set_helper_exits(&[31]);
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::DataFolder(_)), "{err}");
+    assert!(e.docker.container(&format!("perry-ws-{id}")).is_none());
+}
+
+#[tokio::test]
+async fn a_new_workspace_gets_a_folder_with_the_setting() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("{DATA_DIR}/{id}:/ws"));
+    assert_eq!(
+        spec.binds[1],
+        format!("perry-ws-{id}-docker:/var/lib/docker")
+    );
+    // No data volume, only the inner Docker volume.
+    let volumes: Vec<String> = e
+        .docker
+        .state
+        .lock()
+        .unwrap()
+        .volumes
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(volumes, vec![format!("perry-ws-{id}-docker")]);
+    let helpers = e.docker.helpers();
+    assert_eq!(helpers.len(), 1);
+    let h = &helpers[0];
+    assert_eq!(h.binds, vec![format!("{DATA_DIR}:/base")]);
+    assert!(h.env.contains(&format!("PERRY_WS_ID={id}")));
+    assert!(h.env.contains(&"PERRY_HAS_SRC=0".to_owned()));
+    assert_eq!(h.image, "perry-workspace:dev");
+    assert_eq!(h.command[..2], ["/bin/sh", "-c"]);
+    assert!(script_of(h).contains("PERRY_HAS_SRC"));
+    assert_eq!(
+        e.rt.ws_mount(&id),
+        Some(WsMount::Folder(format!("{DATA_DIR}/{id}")))
+    );
+}
+
+#[tokio::test]
+async fn an_existing_workspace_moves_at_its_next_creation() {
+    let plain = env().await;
+    let id = plain.workspace("a").await;
+    plain.rt.ensure_running(&id).await.unwrap();
+    // The same docker and db, a server restart with the setting on.
+    let rt = WorkspaceRuntime::new(
+        plain.db.clone(),
+        plain.docker.clone(),
+        plain.health.clone(),
+        folder_config(),
+    )
+    .unwrap();
+    // The container stays as it is: a start does not move anything.
+    rt.ensure_running(&id).await.unwrap();
+    assert!(plain.docker.helpers().is_empty());
+    // The re-creation moves the data.
+    rt.recreate(&id).await.unwrap();
+    plain.docker.set_running(&format!("perry-ws-{id}"), true);
+    let (_, spec) = plain.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("{DATA_DIR}/{id}:/ws"));
+    let helpers = plain.docker.helpers();
+    assert_eq!(helpers.len(), 1);
+    assert_eq!(
+        helpers[0].binds,
+        vec![
+            format!("{DATA_DIR}:/base"),
+            format!("perry-ws-{id}-data:/src")
+        ]
+    );
+    assert!(helpers[0].env.contains(&"PERRY_HAS_SRC=1".to_owned()));
+    // The old volume stays.
+    assert!(
+        plain
+            .docker
+            .state
+            .lock()
+            .unwrap()
+            .volumes
+            .contains_key(&format!("perry-ws-{id}-data"))
+    );
+    assert_eq!(plain.docker.count("remove_volume"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_copy_keeps_the_volume_and_the_workspace_runs() {
+    let plain = env().await;
+    let id = plain.workspace("a").await;
+    plain.rt.ensure_running(&id).await.unwrap();
+    let rt = WorkspaceRuntime::new(
+        plain.db.clone(),
+        plain.docker.clone(),
+        plain.health.clone(),
+        folder_config(),
+    )
+    .unwrap();
+    plain.docker.set_helper_exits(&[20]);
+    rt.recreate(&id).await.unwrap();
+    let (_, spec) = plain.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("perry-ws-{id}-data:/ws"));
+    assert_eq!(
+        rt.ws_mount(&id),
+        Some(WsMount::Volume(format!("perry-ws-{id}-data")))
+    );
+    assert_eq!(plain.state(&id).await.0, "running");
+    // The next creation tries again, and now the move works.
+    rt.recreate(&id).await.unwrap();
+    let (_, spec) = plain.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("{DATA_DIR}/{id}:/ws"));
+    assert_eq!(plain.docker.helpers().len(), 2);
+}
+
+#[tokio::test]
+async fn an_unknown_helper_failure_does_not_fall_back_to_the_volume() {
+    let plain = env().await;
+    let id = plain.workspace("a").await;
+    plain.rt.ensure_running(&id).await.unwrap();
+    let rt = WorkspaceRuntime::new(
+        plain.db.clone(),
+        plain.docker.clone(),
+        plain.health.clone(),
+        folder_config(),
+    )
+    .unwrap();
+    // A folder that Perry did not make (30), a move elsewhere (31) and a helper that cannot
+    // run: the volume could be old, so the container is not created.
+    for exit in [30, 31, 1] {
+        plain.docker.state.lock().unwrap().containers.clear();
+        plain.docker.set_helper_exits(&[exit]);
+        let err = rt.ensure_running(&id).await.unwrap_err();
+        assert!(matches!(err, RuntimeError::DataFolder(_)), "{err}");
+        assert!(plain.docker.container(&format!("perry-ws-{id}")).is_none());
+        assert_eq!(plain.state(&id).await.0, "error");
+    }
+    plain.docker.state.lock().unwrap().containers.clear();
+    plain.docker.state.lock().unwrap().helper_error = true;
+    assert!(rt.ensure_running(&id).await.is_err());
+}
+
+#[tokio::test]
+async fn a_failed_copy_of_a_new_workspace_is_an_error() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    e.docker.set_helper_exits(&[20]);
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::DataFolder(_)), "{err}");
+    assert!(e.docker.container(&format!("perry-ws-{id}")).is_none());
+    // No data volume appears.
+    assert!(
+        !e.docker
+            .state
+            .lock()
+            .unwrap()
+            .volumes
+            .contains_key(&format!("perry-ws-{id}-data"))
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_data_volume_is_not_used_for_a_move() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    e.docker.state.lock().unwrap().volumes.insert(
+        format!("perry-ws-{id}-data"),
+        VolumeInfo {
+            name: format!("perry-ws-{id}-data"),
+            labels: Labels::new(),
+        },
+    );
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert!(e.docker.helpers().is_empty());
+}
+
+#[tokio::test]
+async fn a_bad_data_dir_is_a_config_error() {
+    let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+        .await
+        .unwrap();
+    for bad in ["relative", "/srv/../x", "/a:b"] {
+        let r = WorkspaceRuntime::new(
+            db.clone(),
+            Arc::new(FakeDocker::default()),
+            Arc::new(FakeHealth::default()),
+            DockerConfig {
+                workspace_data_dir: bad.into(),
+                ..config()
+            },
+        );
+        assert!(matches!(r, Err(RuntimeError::InvalidConfig(_))), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn the_start_check_runs_the_probe_and_a_failure_does_not_stop_the_start() {
+    let e = env_with(folder_config()).await;
+    e.docker.set_helper_exits(&[1]);
+    let (report, _) = e.rt.startup().await.unwrap();
+    assert!(report.failed.is_empty());
+    let helpers = e.docker.helpers();
+    assert_eq!(helpers.len(), 1);
+    assert_eq!(helpers[0].binds, vec![format!("{DATA_DIR}:/base")]);
+    assert!(script_of(&helpers[0]).contains("chmod 750"));
+    // No setting: no probe.
+    let e2 = env().await;
+    e2.rt.startup().await.unwrap();
+    assert!(e2.docker.helpers().is_empty());
+}
+
+#[tokio::test]
+async fn removal_keeps_the_data_folder_and_forgets_the_place() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.remove(&id).await.unwrap();
+    assert_eq!(e.rt.ws_mount(&id), None);
+    // The runtime runs no helper to delete the folder.
+    assert_eq!(e.docker.helpers().len(), 1);
+}
+
+#[test]
+fn the_helper_scripts_have_valid_shell_syntax() {
+    use std::process::Command;
+    for (name, script) in [
+        ("prepare", super::data_dir::PREPARE_SCRIPT),
+        ("probe", super::data_dir::PROBE_SCRIPT),
+        ("check", super::data_dir::CHECK_MOVED_SCRIPT),
+    ] {
+        let Ok(out) = Command::new("sh").arg("-n").arg("-c").arg(script).output() else {
+            return; // no shell on this machine (Windows)
+        };
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failing_marker_check_does_not_block_a_start_with_no_setting() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // An old volume, and a helper that cannot run (for example an image with no shell).
+    e.docker.state.lock().unwrap().containers.clear();
+    e.docker.state.lock().unwrap().helper_error = true;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("perry-ws-{id}-data:/ws"));
+    // An exit code that is not 31 is the same.
+    e.docker.state.lock().unwrap().helper_error = false;
+    e.docker.state.lock().unwrap().containers.clear();
+    e.docker.set_helper_exits(&[127]);
+    e.rt.ensure_running(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_running_helper_of_the_workspace_blocks_a_second_one() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    let name = format!("perry-helper-{id}");
+    let spec = ContainerSpec {
+        name: name.clone(),
+        image: "x".into(),
+        env: vec![],
+        labels: Labels::new(),
+        network: "none".into(),
+        network_alias: name.clone(),
+        binds: vec![],
+        privileged: false,
+        stop_timeout_secs: 1,
+        restart_unless_stopped: false,
+        command: Vec::new(),
+        auto_remove: false,
+        limits: Default::default(),
+    };
+    e.docker.create_container(&spec).await.unwrap();
+    e.docker.set_running(&name, true);
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::DataFolder(_)), "{err}");
+    assert!(e.docker.helpers().is_empty());
+    // A helper that ended is removed, and the start goes on.
+    e.docker.set_running(&name, false);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(e.docker.container(&name).is_none());
+    assert_eq!(e.docker.helpers().len(), 1);
 }

@@ -92,6 +92,7 @@ An empty value counts as not set. A variable replaces the same value of a config
 | `PERRY_AUTH_SCOPES` | `profile,email,groups` | Scopes in addition to `openid`, separated by commas. |
 | `PERRY_WORKSPACE_IMAGE` | `ghcr.io/ssttevee/perry-workspace:<version>` | The workspace image. `PERRY_RUNNER_IMAGE` is the old name. |
 | `PERRY_NETWORK` | `perry-net` | The Docker network of the server and the workspace containers. |
+| `PERRY_DOCKER_WORKSPACE_DATA_DIR` | none (Docker volumes) | A folder of the Docker host for the data of the workspaces (section 6.1). |
 | `PERRY_API_MAX_IMPORT_BYTES` | `268435456` (256 MiB) | The largest session import bundle, in bytes. It must not be 0. Same as `api.max_import_bytes` (section 7). |
 | `PERRY_APPS_DOMAIN` | none (proxy off) | The base domain of the workspace port proxy (section 7). |
 | `PERRY_WEB_DIR` | `/usr/share/perry/web` | The web client files. An empty value runs a headless server. |
@@ -125,6 +126,31 @@ docker start perry-server
 ```
 
 Stop a workspace before you copy its data volume.
+
+### 6.1 Workspace data on a host folder
+
+All Docker data of a host can be in one small disk image (for example Docker Desktop). Then the workspaces run out of space. The setting `[docker] workspace_data_dir` (variable `PERRY_DOCKER_WORKSPACE_DATA_DIR`) puts the data of each workspace (`/ws`) in a folder of the host. The default is empty: Docker volumes.
+
+```sh
+-e PERRY_DOCKER_WORKSPACE_DATA_DIR=/srv/perry/workspaces
+```
+
+- The path is a path of the Docker host. It must be absolute. It must not contain `..`, a colon or a comma.
+- Make the folder on the host before you start the server. Do not mount it into the server container. The server makes the folder of a workspace with a short helper container that uses the workspace image.
+- A workspace uses the folder `<dir>/<workspace id>`. A workspace that Perry made stays there. Perry never deletes a folder, also when you remove the workspace. Delete it by hand.
+- Use a file system that keeps owners and modes, for example a disk path of a Linux host. Do not use a FUSE share or a network share that maps all owners. The server checks this at start. It makes a folder, sets a mode and an owner, and reads them back. It logs an error if this fails. The server still starts.
+- The inner Docker data of a workspace (`perry-ws-<id>-docker`) stays a Docker volume. Overlay storage does not work on all file systems.
+- The settings of a workspace show its data place: a volume or a folder.
+
+**An existing workspace moves.** The move happens when the container of the workspace is created again (a new image, the action `recreate`, or an update). The old container is already removed, so nothing writes to the volume. The helper copies the volume to a staging folder. It compares the copy with the volume (the list of files, types, modes, owners, sizes, link targets and the hash of each file). Then it moves the staging folder into place, and the new container uses the folder.
+
+- The old volume `perry-ws-<id>-data` stays. A rollback to an old server finds it, but it has only the data from before the move. Later changes are in the folder only. Copy them back by hand if you roll back.
+- If the copy or the check fails, the workspace keeps its volume and keeps running. The server logs the error. The next time the container is created again, the move starts again with a new staging folder.
+- Other errors stop the start of the workspace, because the old volume can be out of date. For example: a folder of the workspace exists and Perry did not make it, or the helper cannot run. Read the log, fix the cause and start the workspace again.
+- If you remove the setting after a move, the workspace does not go back to the old volume. The old volume says that the data moved, and the start fails with a clear message. Set the same folder again. To go back to a volume, copy the folder into the volume by hand and delete the file `.perry-moved` in the volume.
+- Remove the old volumes yourself when you are sure about the move: stop the workspace and run `docker volume rm perry-ws-<id>-data`.
+
+Back up the folders like the volumes.
 
 ## 7. Optional parts
 

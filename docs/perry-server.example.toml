@@ -60,6 +60,10 @@ mode = "dev"
 # memory = "12g"  # the most memory of one workspace container (binary units). Default: no limit.
 #                 # An instance admin can set both values for one workspace in the settings.
 #                 # A change takes effect when the container is created again.
+# workspace_data_dir = "/srv/perry/workspaces"  # a folder of the Docker host. /ws of each workspace
+#                 # is <dir>/<workspace id>. Default: empty (Docker volumes). The file system must keep
+#                 # owners and modes. An existing workspace moves when its container is created again.
+#                 # The old volume stays. See docs/install-manual.md section 6.1.
 # stop_timeout_secs = 45
 # runner_port = 7070
 # health_timeout_secs = 120

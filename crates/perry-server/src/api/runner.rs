@@ -228,6 +228,11 @@ pub trait RunnerClient: Send + Sync + 'static {
         None
     }
 
+    /// Where `/ws` of the runner container is. `None` when the server cannot tell.
+    fn data_place(&self, _workspace: WorkspaceId) -> Option<perry_protocol::DataPlace> {
+        None
+    }
+
     async fn start_session(
         &self,
         workspace: WorkspaceId,

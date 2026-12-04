@@ -250,6 +250,7 @@ mod tests {
             labels: Labels::new(),
             env: Vec::new(),
             running: true,
+            ws_mount: None,
         }
     }
 

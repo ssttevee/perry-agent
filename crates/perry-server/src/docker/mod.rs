@@ -8,12 +8,14 @@
 //! - [`RunnerHealth`] checks that a runner is ready. [`TcpHealth`] is the first one.
 //! - Names: container and network alias `perry-ws-<id>`, volumes `perry-ws-<id>-data`
 //!   and `perry-ws-<id>-docker`.
+//! - With `workspace_data_dir`, `/ws` is the host folder `<dir>/<id>` (see `data_dir.rs`).
 //! - Labels on every container and volume: `perry.managed=true`,
 //!   `perry.workspace=<id>`, `perry.kind=runner|data|docker`.
 
 mod api;
 mod bollard_api;
 mod cleanup;
+mod data_dir;
 mod health;
 mod limits;
 #[cfg(test)]
@@ -27,10 +29,12 @@ mod tests;
 use serde::Deserialize;
 
 pub use api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperResult, HelperSpec, Labels,
+    VolumeInfo, VolumeSpec, WsMount,
 };
 pub use bollard_api::BollardDocker;
 pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
+pub use data_dir::{WORKSPACE_DATA_DIR_ENV, normalize_data_dir};
 pub use health::{RunnerHealth, TcpHealth};
 pub use limits::{LimitError, ResourceLimits, parse_cpus, parse_memory};
 pub use runtime::{
@@ -82,6 +86,11 @@ pub struct DockerConfig {
     /// default) is no registry. The environment variable `PERRY_DEV_REGISTRY` of the server
     /// sets it (see [`DockerConfig::apply_env_dev_registry`]).
     pub dev_registry: Option<String>,
+    /// A folder of the Docker host that holds `/ws` of each workspace, as `<dir>/<workspace id>`
+    /// (WI-163). Empty (the default): Docker volumes. The file system must keep owners and
+    /// modes. An existing workspace moves to the folder when its container is created again.
+    /// The environment variable `PERRY_DOCKER_WORKSPACE_DATA_DIR` sets it.
+    pub workspace_data_dir: String,
 }
 
 /// The name of the environment variable with the dev registry, for the server and for the
@@ -141,6 +150,7 @@ impl Default for DockerConfig {
             cpus: None,
             memory: None,
             dev_registry: None,
+            workspace_data_dir: String::new(),
         }
     }
 }

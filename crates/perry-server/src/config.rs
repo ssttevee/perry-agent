@@ -212,6 +212,9 @@ pub fn load_config(
         docker.remove("runner_image");
         docker.insert("workspace_image".into(), text(v));
     }
+    if let Some(v) = get(crate::docker::WORKSPACE_DATA_DIR_ENV) {
+        section(&mut root, "docker")?.insert("workspace_data_dir".into(), text(v));
+    }
     if let Some(v) = get(NETWORK_ENV) {
         section(&mut root, "docker")?.insert("network".into(), text(v));
     }

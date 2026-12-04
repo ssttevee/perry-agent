@@ -10,7 +10,12 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use super::api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperSpec, Labels, VolumeInfo,
+    VolumeSpec, WsMount,
+};
+use super::data_dir::{
+    CHECK_MOVED_SCRIPT, EXIT_COPY_FAILED, EXIT_MOVED_ELSEWHERE, PREPARE_SCRIPT, PROBE_SCRIPT,
+    normalize_data_dir, valid_workspace_id,
 };
 use super::health::RunnerHealth;
 use super::{DockerConfig, MIN_STOP_TIMEOUT_SECS};
@@ -111,6 +116,9 @@ pub enum RuntimeError {
     Conflict(String),
     #[error("invalid docker config: {0}")]
     InvalidConfig(String),
+    /// The data folder of a workspace is not ready. The old data is safe where it was.
+    #[error("the data folder of the workspace is not ready: {0}")]
+    DataFolder(String),
 }
 
 /// Where and how to connect to a runner.
@@ -185,6 +193,10 @@ pub struct WorkspaceRuntime {
     default_image: std::sync::RwLock<String>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     activity: ActivityMap,
+    /// `workspace_data_dir` without a trailing `/`. `None` when the setting is off.
+    data_dir: Option<String>,
+    /// The `/ws` source of the container of each workspace, as the runtime saw it last.
+    ws_mounts: StdMutex<HashMap<String, WsMount>>,
 }
 
 impl WorkspaceRuntime {
@@ -206,7 +218,11 @@ impl WorkspaceRuntime {
         }
         super::limits::resolve(config.cpus, config.memory.as_deref(), None, None)
             .map_err(|e| RuntimeError::InvalidConfig(format!("[docker] {e}")))?;
+        let data_dir = normalize_data_dir(&config.workspace_data_dir)
+            .map_err(|e| RuntimeError::InvalidConfig(format!("[docker] {e}")))?;
         Ok(Self {
+            data_dir,
+            ws_mounts: StdMutex::default(),
             db,
             docker,
             health,
@@ -344,6 +360,15 @@ impl WorkspaceRuntime {
         for v in &volumes {
             ignore_not_found(self.docker.remove_volume(v).await)?;
         }
+        if let Some(dir) = &self.data_dir {
+            // A removal never deletes a folder of the host. An admin does that.
+            tracing::info!(workspace = %id, folder = %format!("{dir}/{id}"),
+                "the data folder of the removed workspace stays; delete it by hand");
+        }
+        self.ws_mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         if ws.is_some() {
             ignore_db_not_found(
                 self.db
@@ -471,6 +496,7 @@ impl WorkspaceRuntime {
         // Pull a missing workspace image now, so the first workspace starts fast. A failure only
         // gets logged (it is logged in `ensure_image`). A later start tries again.
         let _ = self.ensure_image(&self.default_image()).await;
+        self.check_data_dir().await;
         let report = self.reconcile().await?;
         let handle = self
             .idle_check_interval()
@@ -736,6 +762,12 @@ impl WorkspaceRuntime {
             Some(Some(container_id.id.clone())),
         )
         .await?;
+        if let Some(m) = &container_id.ws_mount {
+            self.ws_mounts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned(), m.clone());
+        }
         if !container_id.running {
             self.docker.start_container(&container_id.id).await?;
         }
@@ -860,21 +892,13 @@ impl WorkspaceRuntime {
         )
         .map_err(|e| RuntimeError::InvalidConfig(e.to_string()))?;
         self.docker.ensure_network(&self.config.network).await?;
-        let data = data_volume_name(id);
         let docker_vol = docker_volume_name(id);
-        for (name, kind) in [(&data, "data"), (&docker_vol, "docker")] {
-            // `create_volume` returns an existing volume. Do not use a foreign one.
-            if let Some(info) = self.docker.inspect_volume(name).await? {
-                self.check_volume_owner(&info, id)?;
-                continue;
-            }
-            self.docker
-                .create_volume(&VolumeSpec {
-                    name: name.clone(),
-                    labels: labels(id, kind),
-                })
-                .await?;
-        }
+        self.ensure_volume(id, &docker_vol, "docker").await?;
+        let ws_mount = self.prepare_data(id, image).await?;
+        let data_bind = match &ws_mount {
+            WsMount::Volume(name) => format!("{name}:/ws"),
+            WsMount::Folder(path) => format!("{path}:/ws"),
+        };
         let mut env = vec![
             format!("PERRY_RUNNER_TOKEN={token}"),
             format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),
@@ -897,10 +921,7 @@ impl WorkspaceRuntime {
             labels: labels(id, "runner"),
             network: self.config.network.clone(),
             network_alias: container_name(id),
-            binds: vec![
-                format!("{data}:/ws"),
-                format!("{docker_vol}:/var/lib/docker"),
-            ],
+            binds: vec![data_bind, format!("{docker_vol}:/var/lib/docker")],
             privileged: true,
             stop_timeout_secs: self.config.stop_timeout_secs,
             // The runner comes back after a crash or a restart of the host. The reconcile
@@ -935,7 +956,169 @@ impl WorkspaceRuntime {
             labels: spec.labels,
             env: spec.env,
             running: false,
+            ws_mount: Some(ws_mount),
         })
+    }
+
+    /// Create a volume of the workspace if it does not exist. A foreign volume is an error.
+    async fn ensure_volume(&self, id: &str, name: &str, kind: &str) -> Result<(), RuntimeError> {
+        // `create_volume` returns an existing volume. Do not use a foreign one.
+        if let Some(info) = self.docker.inspect_volume(name).await? {
+            return self.check_volume_owner(&info, id);
+        }
+        self.docker
+            .create_volume(&VolumeSpec {
+                name: name.to_owned(),
+                labels: labels(id, kind),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The place of `/ws` for a new container. The old container is gone, so nobody writes to the
+    /// old volume.
+    ///
+    /// - Setting off, no old data volume: a new volume.
+    /// - Setting off, an old volume: the volume, unless it says that the data moved to a folder.
+    ///   Then the call fails, because the volume is old.
+    /// - Setting on: the helper makes the folder, and copies the old volume into it when there is
+    ///   one (copy, check, switch). A copy that fails keeps the volume as the place. The volume
+    ///   stays after a move.
+    async fn prepare_data(&self, id: &str, image: &str) -> Result<WsMount, RuntimeError> {
+        let volume_name = data_volume_name(id);
+        let volume = self.docker.inspect_volume(&volume_name).await?;
+        if let Some(info) = &volume {
+            self.check_volume_owner(info, id)?;
+        }
+        let Some(dir) = &self.data_dir else {
+            if volume.is_some() {
+                let r = self
+                    .run_helper(
+                        id,
+                        image,
+                        CHECK_MOVED_SCRIPT,
+                        vec![],
+                        vec![format!("{volume_name}:/src:ro")],
+                    )
+                    .await;
+                match r {
+                    // The old path must not break by a helper that cannot run (for example an
+                    // image with no shell). Log it and use the volume as before.
+                    Err(e) => {
+                        tracing::warn!(workspace = %id, error = %e,
+                            "cannot check the old data volume for a move marker");
+                    }
+                    Ok(r) if r.exit_code == 0 => {}
+                    Ok(r) if r.exit_code == EXIT_MOVED_ELSEWHERE => {
+                        return Err(RuntimeError::DataFolder(format!(
+                            "{}. Set [docker] workspace_data_dir to that folder again",
+                            r.output.trim()
+                        )));
+                    }
+                    Ok(r) => {
+                        tracing::warn!(workspace = %id, code = r.exit_code, output = %r.output.trim(),
+                            "the check of the old data volume failed; the volume is used");
+                    }
+                }
+            } else {
+                self.ensure_volume(id, &volume_name, "data").await?;
+            }
+            return Ok(WsMount::Volume(volume_name));
+        };
+        if !valid_workspace_id(id) {
+            return Err(RuntimeError::DataFolder(
+                "the workspace ID is not valid in a path".to_owned(),
+            ));
+        }
+        let mut binds = vec![format!("{dir}:/base")];
+        if volume.is_some() {
+            binds.push(format!("{volume_name}:/src"));
+        }
+        let env = vec![
+            format!("PERRY_WS_ID={id}"),
+            format!("PERRY_HAS_SRC={}", u8::from(volume.is_some())),
+        ];
+        let r = self
+            .run_helper(id, image, PREPARE_SCRIPT, env, binds)
+            .await?;
+        match r.exit_code {
+            0 => Ok(WsMount::Folder(format!("{dir}/{id}"))),
+            EXIT_COPY_FAILED if volume.is_some() => {
+                // Nothing is committed. The volume still has the data.
+                tracing::error!(workspace = %id, output = %r.output.trim(),
+                    "cannot move the workspace data to the folder; the workspace keeps its volume");
+                Ok(WsMount::Volume(volume_name))
+            }
+            code => Err(RuntimeError::DataFolder(format!(
+                "the helper ended with {code}: {}",
+                r.output.trim()
+            ))),
+        }
+    }
+
+    async fn run_helper(
+        &self,
+        id: &str,
+        image: &str,
+        script: &str,
+        mut env: Vec<String>,
+        binds: Vec<String>,
+    ) -> Result<super::HelperResult, RuntimeError> {
+        env.push("LC_ALL=C".to_owned());
+        let spec = HelperSpec {
+            // One name for each workspace: Docker refuses a second helper of the same workspace,
+            // also after a server crash that left a helper running.
+            name: format!("perry-helper-{id}"),
+            image: image.to_owned(),
+            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
+            env,
+            binds,
+        };
+        if let Some(old) = self.docker.inspect_container(&spec.name).await? {
+            if old.running {
+                return Err(RuntimeError::DataFolder(format!(
+                    "the helper {} still runs; try again when it ends",
+                    spec.name
+                )));
+            }
+            ignore_not_found(self.docker.remove_container(&old.id).await)?;
+        }
+        Ok(self.docker.run_helper(&spec).await?)
+    }
+
+    /// The check of the data folder at server start: make a folder, set the mode and the owner,
+    /// read them back. A failure is only logged.
+    async fn check_data_dir(&self) {
+        let Some(dir) = &self.data_dir else { return };
+        let image = self.default_image();
+        let result = self
+            .run_helper(
+                "probe",
+                &image,
+                PROBE_SCRIPT,
+                vec![],
+                vec![format!("{dir}:/base")],
+            )
+            .await;
+        match result {
+            Ok(r) if r.exit_code == 0 => {
+                tracing::info!(folder = %dir, "the workspace data folder works");
+            }
+            Ok(r) => tracing::error!(folder = %dir, output = %r.output.trim(),
+                "the workspace data folder cannot keep folder modes and owners; use a file system that does"),
+            Err(e) => tracing::error!(folder = %dir, error = %e,
+                "cannot check the workspace data folder"),
+        }
+    }
+
+    /// Where `/ws` of the container of a workspace comes from, as the runtime saw it at the last
+    /// start. `None` when the runtime did not start a container since the server start.
+    pub fn ws_mount(&self, id: &str) -> Option<WsMount> {
+        self.ws_mounts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
     async fn wait_healthy(&self, host: &str) -> Result<(), RuntimeError> {

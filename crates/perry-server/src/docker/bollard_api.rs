@@ -11,12 +11,13 @@ use bollard::models::{
     RestartPolicyNameEnum, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
-    CreateImageOptions, ListContainersOptions, ListVolumesOptions, RemoveContainerOptions,
-    RemoveVolumeOptions, StopContainerOptions,
+    CreateImageOptions, ListContainersOptions, ListVolumesOptions, LogsOptionsBuilder,
+    RemoveContainerOptions, RemoveVolumeOptions, StopContainerOptions,
 };
 
 use super::api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperResult, HelperSpec, Labels,
+    VolumeInfo, VolumeSpec, WsMount,
 };
 
 /// Docker access through the local socket (or `DOCKER_HOST`).
@@ -76,7 +77,22 @@ fn from_map(labels: Option<HashMap<String, String>>) -> Labels {
     labels.unwrap_or_default().into_iter().collect()
 }
 
+/// The source of the `/ws` mount of an inspected container.
+fn ws_mount_of(c: &ContainerInspectResponse) -> Option<WsMount> {
+    let m = c
+        .mounts
+        .as_ref()?
+        .iter()
+        .find(|m| m.destination.as_deref() == Some("/ws"))?;
+    match m.typ.as_deref() {
+        Some("volume") => Some(WsMount::Volume(m.name.clone().unwrap_or_default())),
+        Some("bind") => Some(WsMount::Folder(m.source.clone().unwrap_or_default())),
+        _ => None,
+    }
+}
+
 fn from_inspect(c: ContainerInspectResponse) -> ContainerInfo {
+    let ws_mount = ws_mount_of(&c);
     let config = c.config.unwrap_or_default();
     ContainerInfo {
         id: c.id.unwrap_or_default(),
@@ -90,6 +106,7 @@ fn from_inspect(c: ContainerInspectResponse) -> ContainerInfo {
         labels: from_map(config.labels),
         env: config.env.unwrap_or_default(),
         running: c.state.and_then(|s| s.running).unwrap_or(false),
+        ws_mount,
     }
 }
 
@@ -108,6 +125,7 @@ fn from_summary(c: ContainerSummary) -> ContainerInfo {
         labels: from_map(c.labels),
         env: Vec::new(),
         running: matches!(c.state, Some(S::RUNNING) | Some(S::RESTARTING)),
+        ws_mount: None,
     }
 }
 
@@ -432,6 +450,82 @@ impl DockerApi for BollardDocker {
 
     async fn kill_container(&self, id: &str) -> Result<(), DockerError> {
         self.docker.kill_container(id, None).await.map_err(map_err)
+    }
+
+    async fn run_helper(&self, spec: &HelperSpec) -> Result<HelperResult, DockerError> {
+        use futures_util::StreamExt;
+        let body = ContainerCreateBody {
+            image: Some(spec.image.clone()),
+            entrypoint: Some(spec.command.clone()),
+            cmd: Some(Vec::new()),
+            env: Some(spec.env.clone()),
+            labels: Some(HashMap::from([(
+                "perry.helper".to_owned(),
+                "true".to_owned(),
+            )])),
+            host_config: Some(HostConfig {
+                binds: Some(spec.binds.clone()),
+                network_mode: Some("none".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let options = bollard::query_parameters::CreateContainerOptions {
+            name: Some(spec.name.clone()),
+            platform: String::new(),
+        };
+        let id = self
+            .docker
+            .create_container(Some(options), body)
+            .await
+            .map_err(map_err)?
+            .id;
+        let result = async {
+            self.docker
+                .start_container(&id, None)
+                .await
+                .map_err(map_err)?;
+            let mut exit_code = None;
+            let mut wait = self.docker.wait_container(&id, None);
+            while let Some(item) = wait.next().await {
+                match item {
+                    Ok(r) => exit_code = Some(r.status_code),
+                    Err(Error::DockerContainerWaitError { code, .. }) => exit_code = Some(code),
+                    Err(e) => return Err(map_err(e)),
+                }
+            }
+            // No status is not a success.
+            let exit_code = exit_code.ok_or_else(|| {
+                DockerError::Other("Docker gave no exit status for the helper".to_owned())
+            })?;
+            let logs = LogsOptionsBuilder::default()
+                .stdout(true)
+                .stderr(true)
+                .tail("40")
+                .build();
+            let mut output = String::new();
+            let mut stream = self.docker.logs(&id, Some(logs));
+            while let Some(Ok(line)) = stream.next().await {
+                output.push_str(&line.to_string());
+            }
+            Ok(HelperResult { exit_code, output })
+        }
+        .await;
+        // Always remove the helper. A failure of the removal only gets logged.
+        let removed = self
+            .docker
+            .remove_container(
+                &id,
+                Some(RemoveContainerOptions {
+                    force: true,
+                    ..Default::default()
+                }),
+            )
+            .await;
+        if let Err(e) = removed {
+            tracing::warn!(helper = %spec.name, error = %e, "cannot remove the helper container");
+        }
+        result
     }
 }
 
