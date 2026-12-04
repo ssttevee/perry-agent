@@ -86,6 +86,11 @@ impl Db {
             q.push(" AND next_run_at IS NOT NULL AND next_run_at <= ")
                 .push_bind(v.clone());
         }
+        if let Some(viewer) = &filter.viewer {
+            q.push(" AND (private = 0 OR created_by = ")
+                .push_bind(viewer.clone());
+            q.push(")");
+        }
         q.push(" ORDER BY next_run_at IS NULL, next_run_at, id");
         Ok(q.build_query_as().fetch_all(&self.pool).await?)
     }

@@ -548,6 +548,10 @@ pub struct ScheduleFilter {
     pub enabled: Option<bool>,
     /// Only schedules with `next_run_at` at or before this time.
     pub due_before: Option<String>,
+    /// Only the schedules that this user can see: the shared schedules and the private
+    /// schedules of the user (design v10 section 2.2). `None` lists all schedules (the
+    /// scheduler itself).
+    pub viewer: Option<String>,
 }
 
 /// One run of a schedule.

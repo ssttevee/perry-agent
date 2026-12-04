@@ -205,6 +205,12 @@ pub(crate) async fn sender_of(
         .ok_or_else(|| ApiErr::not_found("session"))
 }
 
+/// The owner whose private sessions an asking session can see: the owner of a private asking
+/// session. A shared session sees no private session (design v10 section 2.2).
+pub(crate) fn private_owner(sender: &db::Session) -> Option<&str> {
+    sender.private.then_some(sender.created_by.as_str())
+}
+
 /// The kind of a session in the list (design-v9 section 4).
 pub(crate) fn kind_of(row: &db::Session) -> &'static str {
     match row.trigger {
@@ -261,7 +267,10 @@ pub(crate) async fn linked_sessions(
         {
             continue;
         }
-        let rows = st.db.list_linked_sessions(&other.id, limit).await?;
+        let rows = st
+            .db
+            .list_linked_sessions(&other.id, limit, private_owner(&sender))
+            .await?;
         out.push(LinkedWorkspaceSessions {
             id: mapping::id(&other.id)?,
             name: other.name.clone(),
@@ -400,6 +409,11 @@ pub(crate) async fn message_session(
         .get_session(&target_session_id.to_string())
         .await?
         .ok_or_else(|| ApiErr::not_found("target session"))?;
+    // A private session gets a message only from a private session of the same owner. Every
+    // other sender gets the answer for a session that does not exist (design v10 section 2.2).
+    if !target.open_to_session(&sender) {
+        return Err(ApiErr::not_found("target session"));
+    }
     if target.archived_at.is_some() {
         return Err(ApiErr::conflict("the target session is archived"));
     }
@@ -534,6 +548,10 @@ async fn deliver(
         .ok_or_else(|| ApiErr::not_found("target session"))?;
     if row.archived_at.is_some() {
         return Err(ApiErr::conflict("the target session is archived"));
+    }
+    // Only the owner prompts a private session.
+    if !row.visible_to(user_id) {
+        return Err(ApiErr::not_found("target session"));
     }
     let workspace = st
         .db

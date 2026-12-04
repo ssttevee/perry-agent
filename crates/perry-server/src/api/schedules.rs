@@ -107,6 +107,7 @@ pub async fn list(
         .db
         .list_schedules(db::ScheduleFilter {
             workspace_id: Some(ws_id),
+            viewer: Some(user.user_id.clone()),
             ..Default::default()
         })
         .await?;

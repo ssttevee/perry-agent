@@ -145,17 +145,22 @@ impl Db {
     }
 
     /// The sessions of a workspace that are not archived, newest activity first, with the name
-    /// of the project. `limit` is the most sessions.
+    /// of the project. `limit` is the most sessions. The list has the shared sessions. It also
+    /// has the private sessions of `private_owner`, if given: a private session of a user is
+    /// listed only for a private session of the same user (design v10 section 2.2).
     pub async fn list_linked_sessions(
         &self,
         workspace_id: &str,
         limit: i64,
+        private_owner: Option<&str>,
     ) -> Result<Vec<LinkedSessionRow>> {
         let sessions: Vec<Session> = sqlx::query_as(
             "SELECT * FROM sessions WHERE workspace_id = ? AND archived_at IS NULL
+               AND (private = 0 OR created_by = ?)
              ORDER BY last_activity_at DESC, id DESC LIMIT ?",
         )
         .bind(workspace_id)
+        .bind(private_owner)
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;

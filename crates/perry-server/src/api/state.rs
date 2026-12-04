@@ -365,6 +365,10 @@ impl AppState {
             .get_schedule(schedule_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("schedule"))?;
+        // A private schedule is visible only to its owner (design v10 section 2.2).
+        if schedule.private && schedule.created_by != user.user_id {
+            return Err(ApiErr::not_found("schedule"));
+        }
         let workspace = if write {
             self.authorize_write(user, &schedule.workspace_id, action)
                 .await

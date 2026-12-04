@@ -314,7 +314,7 @@ impl H {
 
     /// How many sessions that are not archived the workspace has.
     async fn session_count(&self, ws: &str) -> usize {
-        self.db.list_linked_sessions(ws, 100).await.unwrap().len()
+        self.db.list_linked_sessions(ws, 100, None).await.unwrap().len()
     }
 
     async fn linked(
@@ -1351,7 +1351,7 @@ async fn a_failed_creation_is_not_counted_and_a_failed_first_prompt_keeps_the_se
     assert!(message.contains("first prompt failed"), "{message}");
     assert_eq!(h.session_count(&h.b).await, 1);
     assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 1);
-    let kept = h.db.list_linked_sessions(&h.b, 10).await.unwrap().remove(0);
+    let kept = h.db.list_linked_sessions(&h.b, 10, None).await.unwrap().remove(0);
     assert!(message.contains(&kept.session.id), "{message}");
     assert_eq!(kept.session.status, SessionStatus::Error);
 }

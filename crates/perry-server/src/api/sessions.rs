@@ -210,6 +210,7 @@ async fn create_inner(
         user,
         &link_workspace,
         None,
+        req.private,
         &req.links,
         p::PromptBehavior::Prompt,
     )
@@ -947,6 +948,7 @@ pub async fn prompt(
         &user,
         &row.workspace_id,
         Some(&row.id),
+        row.private,
         &req.links,
         req.behavior,
     )
