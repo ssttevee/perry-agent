@@ -426,6 +426,66 @@ fn redact_models(value: &mut Value) {
             }
         }
     }
+    for entry in providers.values_mut() {
+        redact_credential_urls(entry);
+    }
+}
+
+/// A URL with a user name, a password, or a query name that can hold a key.
+fn url_has_credentials(text: &str) -> bool {
+    let Ok(url) = url::Url::parse(text.trim()) else {
+        return false;
+    };
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .query_pairs()
+            .any(|(name, _)| header_can_hold_key(&name))
+}
+
+/// Whether a string anywhere in the value is a URL with credentials.
+fn has_credential_url(value: &Value) -> bool {
+    match value {
+        Value::String(text) => url_has_credentials(text),
+        Value::Array(items) => items.iter().any(has_credential_url),
+        Value::Object(map) => map.values().any(has_credential_url),
+        _ => false,
+    }
+}
+
+/// Replace each URL with credentials by the redaction text.
+fn redact_credential_urls(value: &mut Value) {
+    match value {
+        Value::String(text) if url_has_credentials(text) => {
+            *value = Value::String(pi_settings::REDACTED.to_owned());
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_credential_urls),
+        Value::Object(map) => map.values_mut().for_each(redact_credential_urls),
+        _ => {}
+    }
+}
+
+/// The files whose content can hold a key. A read and a dialog hide it.
+fn is_key_file(path: &str) -> bool {
+    matches!(path, "settings.json" | "models.json")
+}
+
+/// The content of a key file without its keys, or `None` for text that is not JSON. The
+/// second value tells if something was hidden.
+fn redacted_content(path: &str, text: &str) -> Option<(String, bool)> {
+    let mut value = serde_json::from_str::<Value>(text).ok()?;
+    let before = value.clone();
+    match path {
+        "settings.json" => value = pi_settings::redact(&value),
+        "models.json" => redact_models(&mut value),
+        _ => return Some((text.to_owned(), false)),
+    }
+    if value == before {
+        return Some((text.to_owned(), false));
+    }
+    let mut out = serde_json::to_string_pretty(&value).ok()?;
+    out.push('\n');
+    Some((out, true))
 }
 
 fn header_can_hold_key(name: &str) -> bool {
@@ -446,17 +506,14 @@ fn header_can_hold_key(name: &str) -> bool {
 /// sensitive names of `settings.json` and the keys of `models.json`. Other files show as they
 /// are, because the user must see what an agent writes.
 fn shown(path: &str, text: &str) -> String {
-    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+    if !is_key_file(path) {
         return text.to_owned();
-    };
-    match path {
-        "settings.json" => value = pi_settings::redact(&value),
-        "models.json" => redact_models(&mut value),
-        _ => return text.to_owned(),
     }
-    let mut out = serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.to_owned());
-    out.push('\n');
-    out
+    match redacted_content(path, text) {
+        Some((out, _)) => out,
+        // The text is not JSON, so Perry cannot find the keys in it. It is not shown.
+        None => "(the content is not shown: it is not valid JSON)\n".to_owned(),
+    }
 }
 
 /// The dialog of a file change.
@@ -539,6 +596,24 @@ async fn rest_read_file(ctx: &ActionCtx<'_>, scope: Scope, path: &str) -> ApiRes
             rest_config::get_global(st(ctx), auth(ctx), Path(path.to_owned())).await?
         }
     };
+    if is_key_file(&file.path) {
+        let Some((content, hidden)) = redacted_content(&file.path, &file.content) else {
+            return Err(ApiErr::bad_request(
+                "this file is not valid JSON, so Perry cannot hide the keys in it. \
+                 It is not shown. Write a valid file with files.write",
+            ));
+        };
+        let mut out = json!({"path": file.path, "content": content, "revision": file.revision,
+            "updated_at": file.updated_at});
+        if hidden {
+            out["redacted"] = json!(true);
+            out["note"] = json!(
+                "Keys are hidden as <redacted>. Do not write this content back. \
+                 Use pi_settings.set or providers.set to change one value"
+            );
+        }
+        return Ok(out);
+    }
     Ok(
         json!({"path": file.path, "content": file.content, "revision": file.revision,
         "updated_at": file.updated_at}),
@@ -607,6 +682,11 @@ async fn plan_files(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResu
             let a: WriteFile = parse(args, "path, content")?;
             check_path(&a.path)?;
             rules::check_layer_content(&a.content).map_err(ApiErr::bad_request)?;
+            if is_key_file(&a.path) && serde_json::from_str::<Value>(&a.content).is_err() {
+                return Err(ApiErr::bad_request(
+                    "this file must be valid JSON, so that the dialog can hide the keys in it",
+                ));
+            }
             let old = get_row(ctx, &layer, &a.path).await?;
             Ok(file_dialog(
                 key.scope,
@@ -921,6 +1001,12 @@ fn check_provider_entry(entry: &Value) -> ApiResult<()> {
         return Err(ApiErr::bad_request(
             "a provider entry has no key. Give api_key, which goes into a secret. \
              The placeholder \"none\" is allowed for a server that needs no key",
+        ));
+    }
+    if has_credential_url(entry) {
+        return Err(ApiErr::bad_request(
+            "a provider entry has no URL with a user name, a password or a key in the query. \
+             Give api_key, which goes into a secret",
         ));
     }
     if let Some(headers) = map.get("headers") {

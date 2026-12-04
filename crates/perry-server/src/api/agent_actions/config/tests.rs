@@ -1658,3 +1658,122 @@ async fn no_record_dialog_or_answer_has_the_secret_in_any_area() {
         SessionStatus::Running
     );
 }
+
+// ---- the findings of the review ----
+
+#[tokio::test]
+async fn a_file_read_hides_the_keys_of_settings_and_models_files() {
+    let h = H::new().await;
+    h.put_file(
+        "models.json",
+        &format!(
+            r#"{{"providers": {{"x": {{"apiKey": "{SECRET}", "headers": {{"Authorization": "{SECRET}"}},
+            "baseUrl": "https://user:{SECRET}@a.example.test/v1?token={SECRET}"}}}}}}"#
+        ),
+    )
+    .await;
+    h.put_file(
+        "settings.json",
+        &format!(r#"{{"apiKeyHelper": "{SECRET}", "defaultModel": "m"}}"#),
+    )
+    .await;
+    let s = h.shared(&h.ann).await;
+    for path in ["models.json", "settings.json"] {
+        let out = ok(h
+            .act(&s, "workspace.files.read", json!({"path": path}))
+            .await);
+        assert!(!out.to_string().contains(SECRET), "{path}: {out}");
+        assert_eq!(out["redacted"], true);
+    }
+    // A file without a key is returned as it is.
+    h.put_file("settings.json", "{\"defaultModel\": \"m\"}")
+        .await;
+    let out = ok(h
+        .act(&s, "workspace.files.read", json!({"path": "settings.json"}))
+        .await);
+    assert_eq!(out["content"], "{\"defaultModel\": \"m\"}");
+    assert!(out.get("redacted").is_none());
+    // A key file that is not JSON is not shown at all.
+    h.put_file("models.json", &format!("{{\"apiKey\": \"{SECRET}\""))
+        .await;
+    let r = h
+        .act(&s, "workspace.files.read", json!({"path": "models.json"}))
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    assert!(!message(&r).contains(SECRET));
+    // Other files are not changed.
+    h.put_file("AGENTS.md", &format!("note {SECRET}\n")).await;
+    let out = ok(h
+        .act(&s, "workspace.files.read", json!({"path": "AGENTS.md"}))
+        .await);
+    assert!(out["content"].as_str().unwrap().contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_provider_url_cannot_hold_credentials_and_the_list_hides_them() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    for url in [
+        format!("https://user:{SECRET}@a.example.test/v1"),
+        format!("https://a.example.test/v1?api_key={SECRET}"),
+        format!("https://{SECRET}@a.example.test/v1"),
+    ] {
+        let r = h
+            .act(
+                &s,
+                "workspace.providers.set",
+                json!({"id": "lab", "provider": {"baseUrl": url, "models": [{"id": "m", "url": url}]}}),
+            )
+            .await;
+        assert_eq!(code(&r), "invalid_input", "{url}");
+        assert!(!message(&r).contains(SECRET));
+    }
+    // An old file with such a URL is hidden in the list.
+    h.put_file(
+        "models.json",
+        &format!(
+            r#"{{"providers": {{"old": {{"baseUrl": "https://u:{SECRET}@a.example.test/v1"}}}}}}"#
+        ),
+    )
+    .await;
+    let list = ok(h.act(&s, "workspace.providers.list", json!({})).await);
+    assert!(!list.to_string().contains(SECRET), "{list}");
+    // A plain URL is fine.
+    ok(h.act(
+        &s,
+        "workspace.providers.set",
+        json!({"id": "lab", "provider": {"baseUrl": "https://a.example.test/v1"}}),
+    )
+    .await);
+}
+
+#[tokio::test]
+async fn a_dialog_never_shows_the_raw_text_of_an_invalid_key_file() {
+    let h = H::new().await;
+    let s = h.shared(&h.ann).await;
+    // A write of invalid JSON to a key file fails before a question.
+    let r = h
+        .act(
+            &s,
+            "workspace.files.write",
+            json!({"path": "models.json", "content": format!("{{\"apiKey\": \"{SECRET}\"")}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    assert!(!message(&r).contains(SECRET));
+    // An old file that is not JSON is not shown in the dialog of a replace.
+    h.put_file("models.json", &format!("{{\"apiKey\": \"{SECRET}\""))
+        .await;
+    let (r, text) = h
+        .confirm(
+            &h.ann,
+            &s,
+            "workspace.files.write",
+            json!({"path": "models.json", "content": "{\"providers\": {}}\n"}),
+            false,
+        )
+        .await;
+    assert_eq!(code(&r), "denied");
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(text.contains("not shown"), "{text}");
+}
