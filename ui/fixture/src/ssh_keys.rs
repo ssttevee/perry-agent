@@ -172,19 +172,32 @@ fn with_sync(level: Level, pending: bool, mut response: Response) -> Response {
 }
 
 /// Check the workspace and the rights. `write` asks for the right to change the keys.
-fn guard(st: &super::State_, level: Level, ws: Option<&str>, write: bool) -> Result<(), Response> {
+fn guard(
+    st: &super::State_,
+    level: Level,
+    ws: Option<&str>,
+    write: bool,
+) -> Result<(), Box<Response>> {
     if st.ssh_keys.unsupported {
-        return Err(error(StatusCode::NOT_FOUND, "not_found", "no such route"));
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such route",
+        )));
     }
     let s = &st.settings;
     match level {
-        Level::Global if write && !s.is_admin => Err(forbidden()),
+        Level::Global if write && !s.is_admin => Err(Box::new(forbidden())),
         Level::Workspace => {
             if ws != Some(id(1).as_str()) {
-                return Err(error(StatusCode::NOT_FOUND, "not_found", "workspace"));
+                return Err(Box::new(error(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "workspace",
+                )));
             }
             if write && !s.is_admin && s.role.as_deref() != Some("owner") {
-                return Err(forbidden());
+                return Err(Box::new(forbidden()));
             }
             Ok(())
         }
@@ -192,7 +205,7 @@ fn guard(st: &super::State_, level: Level, ws: Option<&str>, write: bool) -> Res
     }
 }
 
-fn keys_mut<'a>(k: &'a mut SshKeys, level: Level, user: u64) -> &'a mut Vec<Key> {
+fn keys_mut(k: &mut SshKeys, level: Level, user: u64) -> &mut Vec<Key> {
     match level {
         Level::Global => &mut k.global,
         Level::Workspace => &mut k.workspace,
@@ -206,7 +219,7 @@ async fn list(State(sh): St, h: HeaderMap, level: Level, ws: Option<String>) -> 
     };
     let mut st = sh.state.lock().unwrap();
     if let Err(r) = guard(&st, level, ws.as_deref(), false) {
-        return r;
+        return *r;
     }
     let mut keys = keys_mut(&mut st.ssh_keys, level, user).clone();
     keys.sort();
@@ -224,7 +237,7 @@ fn add(
     call: &str,
 ) -> Response {
     if let Err(r) = guard(st, level, ws, true) {
-        return r;
+        return *r;
     }
     let pending = st.settings.sync_pending;
     let list = keys_mut(&mut st.ssh_keys, level, user);
@@ -324,7 +337,7 @@ async fn remove(
     };
     let mut st = sh.state.lock().unwrap();
     if let Err(r) = guard(&st, level, ws.as_deref(), true) {
-        return r;
+        return *r;
     }
     let pending = st.settings.sync_pending;
     let list = keys_mut(&mut st.ssh_keys, level, user);

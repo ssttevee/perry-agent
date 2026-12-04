@@ -474,11 +474,13 @@ impl SessionPane {
     }
 
     /// The text of the dialog input.
+    #[cfg(test)]
     pub(crate) fn test_dialog_text(&self, cx: &App) -> Option<String> {
         let input = self.ui.as_ref()?.input.as_ref()?;
         Some(input.read(cx).text().to_owned())
     }
 
+    #[cfg(test)]
     pub(crate) fn test_dialog_type(
         &mut self,
         text: &str,
@@ -490,6 +492,7 @@ impl SessionPane {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn test_running(&self, cx: &App) -> bool {
         self.running(cx)
     }
