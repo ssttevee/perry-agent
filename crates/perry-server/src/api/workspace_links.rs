@@ -779,6 +779,8 @@ async fn start_session(
             schedule_run_id: None,
             created_by: user.id.clone(),
             client_request_id: None,
+            // A session that a private session starts is private, with the same owner.
+            private: sender.private,
         },
     )
     .await;

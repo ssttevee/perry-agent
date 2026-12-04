@@ -192,8 +192,8 @@ impl Db {
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, schedule_run_id, created_by, created_at,
                                    last_activity_at, client_request_id, parent_session_id,
-                                   delegate_key, fork_entry_id, forked_from)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                                   delegate_key, fork_entry_id, forked_from, private)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&workspace_id)
@@ -212,6 +212,7 @@ impl Db {
         .bind(delegate_key)
         .bind(fork_entry_id)
         .bind(forked_from)
+        .bind(new.private)
         .fetch_one(&mut *tx)
         .await?;
         let session = match import {
@@ -317,8 +318,8 @@ impl Db {
         let session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, created_by, created_at, last_activity_at,
-                                   parent_session_id, delegate_key)
-             VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                                   parent_session_id, delegate_key, private)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&parent.workspace_id)
@@ -333,6 +334,7 @@ impl Db {
         .bind(&now)
         .bind(&parent.id)
         .bind(&new.delegate_key)
+        .bind(parent.private)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -379,10 +381,10 @@ impl Db {
         let session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, created_by, created_at, last_activity_at,
-                                   parent_session_id, client_request_id)
+                                   parent_session_id, client_request_id, private)
              VALUES (?, ?, ?, 'Side chat ' || ((SELECT COUNT(*) FROM sessions
                          WHERE parent_session_id = ? AND trigger = 'side_chat') + 1),
-                     ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                     ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&parent.workspace_id)
@@ -396,6 +398,7 @@ impl Db {
         .bind(&now)
         .bind(&parent.id)
         .bind(&new.client_request_id)
+        .bind(parent.private)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -514,6 +517,23 @@ impl Db {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)
+    }
+
+    /// Make a private session shared (design v10 section 2.2). The children (delegates and
+    /// side chats) follow. One transaction changes the rows. Returns the changed rows, the
+    /// session first. A session that is shared already gives an empty list.
+    pub async fn make_session_shared(&self, id: &str) -> Result<Vec<Session>> {
+        let mut tx = self.begin_write().await?;
+        let rows: Vec<Session> = sqlx::query_as(
+            "UPDATE sessions SET private = 0, rev = rev + 1
+             WHERE private = 1 AND (id = ?1 OR parent_session_id = ?1) RETURNING *",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let (first, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.id == id);
+        Ok(first.into_iter().chain(rest).collect())
     }
 
     /// A restart stopped a turn: set `stopped` and write the loss in one transaction.

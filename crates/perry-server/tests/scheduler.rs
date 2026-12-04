@@ -129,6 +129,7 @@ impl H {
                 enabled: true,
                 next_run_at: None,
                 created_by: self.user.clone(),
+                private: false,
             })
             .await
             .unwrap()
@@ -760,6 +761,7 @@ async fn recovery_links_an_orphan_session() {
             schedule_run_id: Some(stale.id.clone()),
             created_by: h.user.clone(),
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap();

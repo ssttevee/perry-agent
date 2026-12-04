@@ -60,6 +60,7 @@ fn new_session(project: &Project, user: &User) -> NewSession {
         schedule_run_id: None,
         created_by: user.id.clone(),
         client_request_id: None,
+        private: false,
     }
 }
 
@@ -79,6 +80,7 @@ fn new_schedule(ws: &Workspace, project: Option<&Project>, user: &User) -> NewSc
         enabled: true,
         next_run_at: Some("2026-11-29T03:00:00.000Z".into()),
         created_by: user.id.clone(),
+        private: false,
     }
 }
 
@@ -131,7 +133,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
         versions,
         vec![
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143, 149,
-            155
+            156
         ]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
@@ -1891,7 +1893,7 @@ async fn migration_0008_applies_after_0009() {
         versions,
         vec![
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143, 149,
-            155
+            156
         ]
     );
     let counts: Vec<(String, i64)> =

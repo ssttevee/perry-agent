@@ -152,6 +152,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         forked_from: row.forked_from.as_deref().map(id).transpose()?,
         links: Vec::new(),
         interruption: interruption(row),
+        private: row.private,
     })
 }
 
@@ -210,6 +211,7 @@ pub fn schedule(row: &d::Schedule) -> ApiResult<p::Schedule> {
         created_by: Some(id(&row.created_by)?),
         created_at: row.created_at.clone(),
         revision: u64::try_from(row.edit_revision).unwrap_or(0),
+        private: row.private,
     })
 }
 

@@ -109,6 +109,8 @@ pub async fn fork(
             schedule_run_id: None,
             created_by: user.user_id.clone(),
             client_request_id: None,
+            // A fork of a private session is private (the user is the owner).
+            private: source.private,
         })
         .await;
     drop(title_guard);

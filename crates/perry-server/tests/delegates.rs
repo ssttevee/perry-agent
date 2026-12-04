@@ -365,6 +365,7 @@ async fn a_scheduled_parent_can_have_delegates() {
             schedule_run_id: None,
             created_by: h.owner.clone(),
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap();

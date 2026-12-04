@@ -969,6 +969,7 @@ async fn run(
             schedule_run_id: None,
             created_by: user.user_id.clone(),
             client_request_id: None,
+            private: false,
         };
         let import = NewImport {
             imported_from: root.imported_from.clone(),

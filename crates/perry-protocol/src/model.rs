@@ -263,6 +263,10 @@ pub struct Session {
     /// for all other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interruption: Option<SessionInterruption>,
+    /// A private session is visible only to its owner, `created_by` (design v10 section 2).
+    /// `false` when missing (an older server).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// A turn that a restart stopped, and what happens to it.
@@ -398,6 +402,9 @@ pub struct Schedule {
     /// (an older server) is 0.
     #[serde(default)]
     pub revision: u64,
+    /// A private schedule makes private sessions of its owner (design v10 section 2.2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

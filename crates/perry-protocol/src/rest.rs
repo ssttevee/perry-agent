@@ -28,6 +28,21 @@ pub struct List<T> {
     pub items: Vec<T>,
 }
 
+/// Response of `GET /workspaces/{ws}/sessions`. The form is the one of [`List`] with one more
+/// field (design v10 section 2.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionList {
+    pub items: Vec<crate::Session>,
+    /// Only for an instance admin: the number of private sessions of other users that match the
+    /// query and are not in `items`. 0 for all other users.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub hidden_private: u64,
+}
+
+fn is_zero_count(n: &u64) -> bool {
+    *n == 0
+}
+
 // ---- self-update (WI-114) ----
 
 /// One update of the Perry stack (design v8 section 7). `state` is `pulling`, `started`, `done`,
@@ -395,6 +410,9 @@ pub struct CreateSessionRequest {
     /// The ids of uploaded files for the first prompt (at most 10, from the same workspace).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Make a private session (design v10 section 2). The default is a shared session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `POST /workspaces/{ws}/sessions`: a chat (a session without a project).
@@ -418,6 +436,9 @@ pub struct CreateChatRequest {
     pub client_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Make a private chat (design v10 section 2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `POST /sessions/{s}/side-chats`: a side chat of a session (design-v3 section 5).
@@ -479,6 +500,9 @@ pub struct UpdateSessionRequest {
     /// `true` archives the session. `false` restores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// `false` makes a private session shared (owner only, one way). `true` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
 }
 
 /// Query of `GET /sessions/{s}/entries`.
@@ -610,6 +634,10 @@ pub struct CreateScheduleRequest {
     pub catch_up: CatchUpPolicy,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Make a private schedule (design v10 section 2.2). Its runs are private sessions of the
+    /// owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `PATCH /schedules/{id}`.

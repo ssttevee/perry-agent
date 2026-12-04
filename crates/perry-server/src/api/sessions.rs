@@ -142,6 +142,7 @@ pub async fn create_chat(
         thinking: req.thinking,
         client_request_id: req.client_request_id,
         attachments: req.attachments,
+        private: req.private,
     };
     create_inner(&st, &user, req, CreateTarget::Chat(ws_id)).await
 }
@@ -240,6 +241,7 @@ async fn create_inner(
                     schedule_run_id: None,
                     created_by: user.user_id.clone(),
                     client_request_id: req.client_request_id.clone(),
+                    private: req.private,
                 },
             )
             .await
@@ -253,6 +255,7 @@ async fn create_inner(
                     model: req.model.clone(),
                     created_by: user.user_id.clone(),
                     client_request_id: req.client_request_id.clone(),
+                    private: req.private,
                 },
             )
             .await
@@ -386,6 +389,8 @@ pub(crate) struct NewSessionParams<'a> {
     pub schedule_run_id: Option<String>,
     pub created_by: String,
     pub client_request_id: Option<String>,
+    /// Make a private session of `created_by`.
+    pub private: bool,
 }
 
 /// Make the worktree (if needed), the session row and the pi process.
@@ -465,6 +470,7 @@ pub(crate) async fn create_session_core(
             schedule_run_id: params.schedule_run_id.clone(),
             created_by: params.created_by.clone(),
             client_request_id: params.client_request_id.clone(),
+            private: params.private,
         })
         .await
     {
@@ -538,6 +544,7 @@ struct ChatParams<'a> {
     model: Option<String>,
     created_by: String,
     client_request_id: Option<String>,
+    private: bool,
 }
 
 /// The directory of a chat: `<ws_root>/chats/<slug>`.
@@ -593,6 +600,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
             schedule_run_id: None,
             created_by: params.created_by.clone(),
             client_request_id: params.client_request_id.clone(),
+            private: params.private,
         })
         .await
     {

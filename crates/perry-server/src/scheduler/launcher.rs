@@ -126,6 +126,8 @@ pub(crate) async fn launch_run(
             schedule_run_id: Some(run.id.clone()),
             created_by: schedule.created_by.clone(),
             client_request_id: None,
+            // The runs of a private schedule are private sessions of its owner.
+            private: schedule.private,
         },
     )
     .await?;

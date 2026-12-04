@@ -1330,6 +1330,7 @@ async fn a_shared_worktree_goes_with_the_last_open_thread() {
             schedule_run_id: None,
             created_by: h.owner.clone(),
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap();
@@ -1402,6 +1403,7 @@ async fn parallel_archives_of_two_threads_on_one_worktree_remove_it_once() {
             schedule_run_id: None,
             created_by: h.owner.clone(),
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap()

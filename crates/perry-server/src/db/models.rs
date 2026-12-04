@@ -244,6 +244,9 @@ pub struct Session {
     pub imported_from: Option<String>,
     /// For an imported session: the JSON text of the `source` of the bundle (migration 0129).
     pub imported_source: Option<String>,
+    /// A private session is visible only to its owner, `created_by` (migration 0156, design
+    /// v10 section 2).
+    pub private: bool,
 }
 
 impl Session {
@@ -303,6 +306,8 @@ pub struct NewSession {
     pub created_by: String,
     /// The idempotency key of the create call (unique for each user).
     pub client_request_id: Option<String>,
+    /// Make a private session (visible only to `created_by`).
+    pub private: bool,
 }
 
 /// What an imported session has beside the fields of [`NewSession`] (WI-129).
@@ -449,6 +454,8 @@ pub struct Schedule {
     pub queued_at: Option<String>,
     /// Counts the edits through the API (migration 0009). Sent to clients as `revision`.
     pub edit_revision: i64,
+    /// A private schedule makes private sessions of its owner (migration 0156).
+    pub private: bool,
 }
 
 /// The data for [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan).
@@ -492,6 +499,7 @@ pub struct NewSchedule {
     pub enabled: bool,
     pub next_run_at: Option<String>,
     pub created_by: String,
+    pub private: bool,
 }
 
 /// Changes to a schedule.

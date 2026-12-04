@@ -127,6 +127,7 @@ fn test_session() -> Session {
         forked_from: None,
         links: vec![],
         interruption: None,
+        private: false,
     }
 }
 
@@ -903,6 +904,7 @@ fn rest_requests() {
             thinking: Some("high".into()),
             client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
             attachments: vec![],
+            private: false,
         },
         json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it",
                "thinking": "high", "client_request_id": "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a"}),
@@ -1203,6 +1205,7 @@ fn schedule_entity() {
             created_by: Some(user()),
             created_at: "2026-11-28T10:00:00Z".into(),
             revision: 2,
+            private: false,
         },
         json!({"id": SCHEDULE, "workspace_id": WS, "project_id": null, "name": "Nightly",
                "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run", "model": null,

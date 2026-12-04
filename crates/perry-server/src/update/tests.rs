@@ -405,6 +405,7 @@ async fn session(db: &Db) -> (crate::db::Workspace, String) {
             schedule_run_id: None,
             created_by: user.id,
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap();

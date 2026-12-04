@@ -163,6 +163,7 @@ pub async fn create(
             enabled: req.enabled,
             next_run_at,
             created_by: user.user_id.clone(),
+            private: req.private,
         })
         .await
         .map_err(|e| match e {

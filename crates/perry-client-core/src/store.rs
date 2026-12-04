@@ -1345,6 +1345,7 @@ impl ClientStore {
             UpdateSessionRequest {
                 title: Some(title.to_owned()),
                 archived: None,
+                private: None,
             },
         )
         .await
@@ -1357,6 +1358,7 @@ impl ClientStore {
             UpdateSessionRequest {
                 title: None,
                 archived: Some(archived),
+                private: None,
             },
         )
         .await
