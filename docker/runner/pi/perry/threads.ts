@@ -6,7 +6,8 @@
 // - No `thread` and no `query`: list the threads that are related to this session.
 // - `thread` (an id, or "parent"): read one thread. Any session of this workspace can be read,
 //   and a thread of a linked workspace too (WI-151, WI-146): the server checks the right of
-//   the user at each read.
+//   the user at each read. A related thread (list mode) is read by the runner from its live
+//   process, without a new check (design-v9 section 9.6).
 // - `query`: search the transcripts of this workspace and of the linked workspaces (`workspace`
 //   limits it to one, `thread` to one thread). The answer has hits, with positions that the
 //   read mode accepts.
