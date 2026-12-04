@@ -418,6 +418,7 @@ async fn the_checks_refuse_bad_links() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
     // An unknown thread.
     let unknown = perry_protocol::SessionId::new().to_string();
     let (st, _) = h.prompt_with(&h.editor, b_id, json!([unknown])).await;

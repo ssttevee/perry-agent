@@ -233,6 +233,8 @@ fn thread(id: SessionId, relation: &str, file: Option<&Path>) -> ThreadInfo {
         archived: false,
         relation: relation.into(),
         session_file: file.map(|f| f.display().to_string()),
+        workspace_id: None,
+        workspace_name: None,
     }
 }
 

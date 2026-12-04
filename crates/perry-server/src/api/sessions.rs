@@ -356,7 +356,7 @@ async fn first_steps(
         )?;
     }
     if let Some(text) = &req.prompt {
-        let links = super::links::begin_delivery(st, user_id, &session.id, link_targets).await?;
+        let links = super::links::begin_delivery(st, user_id, session, link_targets).await?;
         send_prompt_with(
             st,
             user_id,
@@ -934,7 +934,7 @@ pub async fn prompt(
         req.behavior,
     )
     .await?;
-    let links = super::links::begin_delivery(&st, &user.user_id, &row.id, &targets).await?;
+    let links = super::links::begin_delivery(&st, &user.user_id, &row, &targets).await?;
     send_prompt_with(
         &st,
         &user.user_id,

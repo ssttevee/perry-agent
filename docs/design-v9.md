@@ -206,11 +206,22 @@ Decision of the user (2026-12-04): a prompt can link a thread of a linked worksp
 - The context of the prompt (`perry_thread_links`) gets the same two fields for each target in another workspace. The text of the link message for the model names the workspace and keeps the hint `Use the read_thread tool with thread="<id>"`.
 - The readable set (section 9.2.3) adds each linked target in another workspace while the two workspaces are linked and neither is archived. `read_thread` reads it through the path of section 9.1 (the runner of the other workspace reads the file). The rights of section 9.3 apply to each read: the user of the asking session must have the `View` right there.
 
+
 ### 10.4 Clients
 
 - The link picker of the prompt box lists the threads of the own workspace and of each linked workspace where the user has the `View` right, grouped by workspace (the own workspace first). It uses `GET /workspaces/{ws}/links` and the session list of each linked workspace.
 - A chip of a target in another workspace shows "<workspace> / <title>". A click opens the thread if the client can show it.
 - An old server answers 400 for a target in another workspace. The client shows the error text of the server.
+
+### 10.5 Decisions of WI-147
+
+- `check_links` (`api/links.rs`) runs the checks in the order of section 10.1: the `View` right (404, also when no link exists), then the workspace link (400 `not_linked`). The error code `not_linked` is the same for a missing link and for an archived workspace on either side. The message tells which rule failed in general terms.
+- `ThreadInfo` (`perry-protocol/src/runner.rs`) gets the optional fields `workspace_id` and `workspace_name`, with `skip_serializing_if`. `ThreadLinksContext` carries them to the runner and the extension. `begin_delivery` and `links_view` set them only when the target is in a workspace other than the workspace of the session. The name is the current name of the workspace.
+- `ReadableThreads` does not list the targets in other workspaces. Reason: its entries carry local session file paths and the runner reads them as local. The WI-146 path (`ReadLinkedThread`) already decides each read from the database at that time. So a removed workspace link, an archived workspace, an archived target or a lost `View` right stop the read without a change of the row. The rule "the set adds the linked targets" of section 10.3 is met by that path. A target in another workspace that is archived can be linked, but it cannot be read until it is restored (section 9.4).
+- The user for the read is the user of the last prompt (section 9.3), not the user who made the link. A later prompt of a user without `View` in the other workspace makes the read fail with 403.
+- `links.ts` names the workspace for each such link and keeps the hint `Use the read_thread tool with thread="<id>"` in the same line.
+- An old server answers 400 to a target in another workspace (the old text). An old runner or extension drops the new fields and gives the model the old text without the workspace name. The read still works.
+- Open: list mode of `read_thread` does not show linked targets of other workspaces. The model gets them in the link message and reads them by id.
 
 ## 11. Environment settings (WI-149, WI-150)
 
@@ -272,4 +283,3 @@ Errors: 400 `invalid_name`, `reserved_name`, `value_too_long`, `too_many`. A cha
 ### 11.7 The dev image
 
 `docker/workspace-dev/Dockerfile` sets `CARGO_HOME`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `RUSTC_WRAPPER` and `CARGO_INCREMENTAL`. These are tool variables, so they move out of the image into the docs: `docs/dev-with-perry.md` shows them as workspace settings for a Perry development workspace (for example `CARGO_HOME=${PERRY_CACHE_DIR}/cargo`). The image keeps the tools.
-

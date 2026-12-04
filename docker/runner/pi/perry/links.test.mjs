@@ -63,6 +63,15 @@ test("the text names the tool, the titles and the ids", () => {
   assert.match(text, /"Old side" \(thread id t-2; side_chat, stopped, archived\)/);
 });
 
+test("a thread of a linked workspace names the workspace and keeps the read hint", () => {
+  const text = linksText([
+    { id: "t-9", title: "Remote", kind: "main", status: "idle", archived: false, workspace_id: "w-2", workspace_name: "Fabrum" },
+    { id: "t-1", title: "Local", kind: "main", status: "idle", archived: false },
+  ]);
+  assert.match(text, /"Remote" in the linked workspace "Fabrum" \(thread id t-9; main, idle\)\. Use the read_thread tool with thread="t-9"/);
+  assert.match(text, /- "Local" \(thread id t-1; main, idle\)\n?$/);
+});
+
 test("the message has the delivery id and goes once for each id", async () => {
   const { s, calls, url } = await server(() => [200, { links }]);
   const config = { baseUrl: url, token: "tok" };

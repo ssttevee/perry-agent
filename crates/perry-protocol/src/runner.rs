@@ -178,6 +178,13 @@ pub struct ThreadInfo {
     /// `readable_threads` sets it. The runner uses it when the thread has no live process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_file: Option<String>,
+    /// The workspace of the thread. Set only for a linked thread in another workspace
+    /// (WI-147, design-v9 section 10). An old runner or extension ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    /// The name of that workspace. Set together with `workspace_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
 }
 
 // ---- workspace links (WI-143, design-v9 sections 4 and 5) ----
