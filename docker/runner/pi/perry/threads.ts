@@ -3,15 +3,15 @@
 //
 // One tool for all Perry sessions, with three modes:
 //
-// - No `thread` and no `query`: list the threads that this session can read.
-// - `thread` (an id, or "parent"): read one thread. A thread of a linked workspace is a thread
-//   too: the runner asks the server, which checks the link and the right of the user.
+// - No `thread` and no `query`: list the threads that are related to this session.
+// - `thread` (an id, or "parent"): read one thread. Any session of this workspace can be read,
+//   and a thread of a linked workspace too (WI-151, WI-146): the server checks the right of
+//   the user at each read.
 // - `query`: search the transcripts of this workspace and of the linked workspaces (`workspace`
 //   limits it to one, `thread` to one thread). The answer has hits, with positions that the
 //   read mode accepts.
 //
-// The runner checks the target against the set that the server gives at each call. The tool
-// cannot name a thread outside it, and the model cannot widen the set.
+// The model cannot choose the user. The server decides from the user of the last prompt.
 //
 // The code uses only syntax that Node can run without a build step, and no import.
 
@@ -29,7 +29,7 @@ export const THREAD_PARAMETERS = {
       type: "string",
       description:
         'The id of the thread to read, or "parent" for the thread that this one belongs to. ' +
-        "With query: search only this thread. Leave it out (and query too) to list the threads that you can read.",
+        "With query: search only this thread. Leave it out (and query too) to list the related threads.",
     },
     query: {
       type: "string",
@@ -104,8 +104,11 @@ const RELATIONS: Record<string, string> = {
 /** The text of the list for the model. */
 export function formatList(answer: any): string {
   const threads: any[] = Array.isArray(answer?.threads) ? answer.threads : [];
-  if (threads.length === 0) return "No other thread is readable from this session.";
-  const lines = ["Threads that you can read. Call read_thread with thread=<id>:"];
+  const hint =
+    "You can read any session of this workspace by its id (read_thread with thread=<id>). " +
+    "Search (read_thread with query=...) finds sessions.";
+  if (threads.length === 0) return `No thread is related to this session. ${hint}`;
+  const lines = [`Threads related to this session (${hint}):`];
   for (const t of threads) {
     const parts = [RELATIONS[t.relation] ?? t.relation, t.kind, t.status, t.archived ? "archived" : null];
     lines.push(`- ${t.id}: "${String(t.title ?? "Untitled").replace(/\s+/g, " ").slice(0, 120)}" (${parts.filter(Boolean).join(", ")})`);
@@ -221,8 +224,9 @@ export function registerThreads(pi: any) {
     label: "Read thread",
     description:
       "Read or search other threads, also in linked workspaces. Three modes. " +
-      "List (no arguments): the threads of this workspace that you can read. " +
-      'Read (thread=<id> or "parent"): one thread, newest items first; it can be a session of a linked workspace. ' +
+      "List (no arguments): the threads related to this session (parent, children, links). " +
+      "You can read any session of this workspace, or of a linked workspace, by its id. " +
+      'Read (thread=<id> or "parent"): one thread, newest items first. ' +
       "Search (query=...): find passages in the transcripts of this workspace and the linked workspaces; " +
       "narrow it with workspace or thread. Use it when the user links a thread or asks about another thread or workspace.",
     parameters: THREAD_PARAMETERS,

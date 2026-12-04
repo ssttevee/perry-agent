@@ -1141,8 +1141,9 @@ impl Delegates {
         Ok(json_response(StatusCode::OK, &json!({"threads": threads})))
     }
 
-    /// Read one thread of the readable set: `target` is an id or `parent`. The target must be in
-    /// the set that the server gives now. Nothing else is readable.
+    /// Read one thread: `target` is an id or `parent`. A thread in the list of related threads
+    /// that the server gives now is read from its live process or its file. Any other id goes to
+    /// the server (WI-151, WI-146), which checks the right of the user and names the file.
     async fn thread_entries(
         &self,
         caller: TokenInfo,
@@ -1172,9 +1173,9 @@ impl Delegates {
                     "this thread has no parent".into(),
                 ));
             }
-            // Not in the readable set of this workspace. The thread can be a session of a linked
-            // workspace: the server checks the link and the right of the user, and its runner
-            // reads the file (WI-146). The server refuses all other ids.
+            // Not in the list of related threads. The thread can be any other session of this
+            // workspace or a session of a linked workspace: the server checks the right of the
+            // user, and the runner of the workspace reads the file (WI-151, WI-146).
             let thread_id: SessionId = target.parse().map_err(|_| {
                 HttpError(
                     StatusCode::BAD_REQUEST,

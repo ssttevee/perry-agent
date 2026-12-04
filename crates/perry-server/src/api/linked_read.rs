@@ -8,7 +8,8 @@
 //!
 //! 1. The asking session, the target session and both workspaces exist. Neither workspace is
 //!    archived, and the target session is not archived.
-//! 2. A link joins the two workspaces.
+//! 2. A link joins the two workspaces. A session of the own workspace needs no link, and an
+//!    archived one can be read (WI-151).
 //! 3. The user (the same user as for a message: the user of the last prompt of the asking
 //!    session, else its owner) has the `View` right in the workspace of the target.
 //! 4. The rate limit: at most 30 reads and searches in one minute for one asking session.
@@ -241,27 +242,29 @@ pub(crate) async fn read_linked_thread(
         .get_session(&thread_id.to_string())
         .await?
         .ok_or_else(|| ApiErr::not_found("thread"))?;
-    if target.workspace_id == sender.workspace_id {
-        return Err(ApiErr::forbidden(
-            "this session cannot read that thread; use read_thread with no thread to list the threads it can read",
-        ));
-    }
     let own = st
         .db
         .get_workspace(&sender.workspace_id)
         .await?
         .ok_or_else(|| ApiErr::not_found("workspace"))?;
-    let other = st
-        .db
-        .get_workspace(&target.workspace_id)
-        .await?
-        .ok_or_else(|| ApiErr::not_found("target workspace"))?;
+    // A session of the own workspace needs no link, and an archived one is readable (WI-151).
+    let same = target.workspace_id == sender.workspace_id;
+    let other = if same {
+        own.clone()
+    } else {
+        st.db
+            .get_workspace(&target.workspace_id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("target workspace"))?
+    };
     // 2. The link.
-    linked_pair(st, &own, &other).await?;
-    if target.archived_at.is_some() {
-        return Err(ApiErr::conflict(
-            "that thread is archived; the archived threads of a linked workspace cannot be read",
-        ));
+    if !same {
+        linked_pair(st, &own, &other).await?;
+        if target.archived_at.is_some() {
+            return Err(ApiErr::conflict(
+                "that thread is archived; the archived threads of a linked workspace cannot be read",
+            ));
+        }
     }
     // 3. The user.
     let user = acting_user(st, &sender).await?;
@@ -302,8 +305,13 @@ pub(crate) async fn read_linked_thread(
             }
         }
     };
-    let mut thread = serde_json::to_value(super::links::info(&target, "linked_workspace"))
-        .map_err(ApiErr::internal)?;
+    let relation = if same {
+        "workspace"
+    } else {
+        "linked_workspace"
+    };
+    let mut thread =
+        serde_json::to_value(super::links::info(&target, relation)).map_err(ApiErr::internal)?;
     thread["session_file"] = Value::Null;
     thread["workspace"] = json!(workspace_ref(&other)?);
     page["thread"] = thread;
@@ -349,30 +357,18 @@ fn file_of(row: &db::Session) -> Option<SearchFile> {
 async fn workspace_files(
     st: &AppState,
     workspace: &db::Workspace,
+    skip: Option<&str>,
 ) -> ApiResult<(Vec<SearchFile>, bool)> {
     let limit = (MAX_FILES * 4) as i64;
     let rows = st.db.list_linked_sessions(&workspace.id, limit).await?;
-    let mut files: Vec<SearchFile> = rows.iter().filter_map(|r| file_of(&r.session)).collect();
+    let mut files: Vec<SearchFile> = rows
+        .iter()
+        .filter(|r| Some(r.session.id.as_str()) != skip)
+        .filter_map(|r| file_of(&r.session))
+        .collect();
     let cut = files.len() > MAX_FILES || rows.len() as i64 >= limit;
     files.truncate(MAX_FILES);
     Ok((files, cut))
-}
-
-/// The sessions of the own workspace that a search covers: the readable set of the asking
-/// session (design.md section 9.2.3), archived threads too. A hit must be a thread that
-/// `read_thread` can open, so the own search never goes beyond this set.
-async fn own_files(st: &AppState, sender: &db::Session) -> ApiResult<Vec<SearchFile>> {
-    Ok(super::links::readable_threads(st, sender)
-        .await?
-        .into_iter()
-        .filter_map(|info| {
-            Some(SearchFile {
-                thread_id: info.id,
-                title: info.title,
-                file: info.session_file?,
-            })
-        })
-        .collect())
 }
 
 /// The thread that a search names: an id, or `parent`. Returns the row and its workspace.
@@ -382,9 +378,9 @@ async fn named_thread(
     own: &db::Workspace,
     name: &str,
 ) -> ApiResult<(db::Session, db::Workspace)> {
-    let readable = super::links::readable_threads(st, sender).await?;
     let id: String = if name == "parent" {
-        readable
+        super::links::readable_threads(st, sender)
+            .await?
             .iter()
             .find(|t| t.relation == "parent")
             .map(|t| t.id.to_string())
@@ -400,13 +396,7 @@ async fn named_thread(
         .await?
         .ok_or_else(|| ApiErr::not_found("thread"))?;
     if row.workspace_id == own.id {
-        // The own workspace: only a thread that `read_thread` can open (the readable set).
-        let in_set = readable.iter().any(|t| t.id.to_string() == row.id);
-        if !in_set {
-            return Err(ApiErr::forbidden(
-                "this session cannot read that thread; use read_thread with no thread to list the threads it can read",
-            ));
-        }
+        // The own workspace: any session, archived too (WI-151). The caller checks `View`.
         return Ok((row, own.clone()));
     }
     let other = st
@@ -646,13 +636,11 @@ pub(crate) async fn search_threads(
             {
                 continue;
             }
-            if scope.own {
-                scope.files = own_files(st, &sender).await?;
-            } else {
-                let (files, cut) = workspace_files(st, &scope.workspace).await?;
-                scope.files = files;
-                scope.cut = cut;
-            }
+            // The asking session is not in its own search: the model has its context.
+            let skip = scope.own.then_some(sender.id.as_str());
+            let (files, cut) = workspace_files(st, &scope.workspace, skip).await?;
+            scope.files = files;
+            scope.cut = cut;
         }
     }
     let outcomes = futures_util::future::join_all(

@@ -481,10 +481,11 @@ async fn the_checks_of_a_read_run_in_order() {
         error_of(h.read(&h.a, &sender, missing).await).0,
         "not_found"
     );
-    // A thread of the same workspace is not for this route.
+    // A thread of the same workspace needs no link (WI-151): it has no file here.
+    h.no_file(&own_other).await;
     assert_eq!(
-        error_of(h.read(&h.a, &sender, &own_other).await).0,
-        "forbidden"
+        page_of(h.read(&h.a, &sender, &own_other).await)["thread"]["relation"],
+        "workspace"
     );
     // No link.
     let (code, message) = error_of(h.read(&h.a, &sender, &target).await);
@@ -919,49 +920,103 @@ async fn archived_sessions_and_unlinked_workspaces_are_not_searched() {
 }
 
 #[tokio::test]
-async fn the_own_search_covers_the_readable_set_only_so_each_hit_can_be_read() {
+async fn the_own_search_covers_all_sessions_that_are_not_archived() {
     let h = H::new().await;
     let sender = h.session(&h.owner, &h.project_a).await;
     let plain = h.session(&h.owner, &h.project_a).await;
     let linked = h.session(&h.owner, &h.project_a).await;
-    let archived_linked = h.session(&h.owner, &h.project_a).await;
     let archived_plain = h.session(&h.owner, &h.project_a).await;
-    h.file(&plain, "plain").await;
+    h.file(&sender, "sender").await;
+    let plain_file = h.file(&plain, "plain").await;
     let linked_file = h.file(&linked, "linked").await;
-    let archived_file = h.file(&archived_linked, "archived-linked").await;
-    h.file(&archived_plain, "archived-plain").await;
+    let archived_file = h.file(&archived_plain, "archived-plain").await;
     h.link_thread(&h.owner, &sender, &linked).await;
-    h.link_thread(&h.owner, &sender, &archived_linked).await;
-    h.archive(&h.owner, &archived_linked).await;
     h.archive(&h.owner, &archived_plain).await;
     let _ = found(h.search(&h.a, &sender, "x", None, None, None).await);
     let calls = h.search_calls();
     assert_eq!(calls.len(), 1);
     let mut files = calls[0].1.clone();
     files.sort();
-    let mut expected = vec![linked_file, archived_file];
+    let mut expected = vec![plain_file.clone(), linked_file];
     expected.sort();
     assert_eq!(
         files, expected,
-        "a session that the user did not link is not searched"
+        "a session with no relation is searched; the asking and the archived sessions are not"
     );
-    // A thread can be named only when it is in the set, as for a read.
-    for (name, ok) in [
-        (&linked, true),
-        (&archived_linked, true),
-        (&plain, false),
-        (&archived_plain, false),
-    ] {
+    // A named thread: any session of the workspace, an archived one too.
+    for name in [&plain, &archived_plain, &sender] {
         let answer = h.search(&h.a, &sender, "x", None, Some(name), None).await;
-        assert_eq!(
-            !matches!(answer, RunnerResponse::Error { .. }),
-            ok,
-            "{name}"
-        );
-        if !ok {
-            assert_eq!(error_of(answer).0, "forbidden");
-        }
+        assert!(!matches!(answer, RunnerResponse::Error { .. }), "{name}");
     }
+    assert!(
+        h.search_calls()
+            .iter()
+            .any(|(_, f)| *f == vec![archived_file.clone()])
+    );
+}
+
+#[tokio::test]
+async fn an_unrelated_session_of_the_own_workspace_can_be_read_also_when_archived() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let plain = h.session(&h.owner, &h.project_a).await;
+    let archived = h.session(&h.owner, &h.project_a).await;
+    let plain_file = h.file(&plain, "plain").await;
+    h.file(&archived, "archived").await;
+    h.archive(&h.owner, &archived).await;
+    h.runner.set_thread_file_page(
+        h.wid(&h.a),
+        json!({"status": "idle", "live": false, "total": 1,
+            "items": [{"position": 0, "role": "user", "text": "hi"}], "next_before": null}),
+    );
+    let page = page_of(h.read(&h.a, &sender, &plain).await);
+    assert_eq!(page["items"][0]["text"], "hi");
+    assert_eq!(page["thread"]["relation"], "workspace");
+    assert!(page["thread"]["workspace"]["id"] == json!(h.a));
+    assert_eq!(h.read_calls()[0], (h.wid(&h.a), plain_file));
+    let page = page_of(h.read(&h.a, &sender, &archived).await);
+    assert_eq!(page["thread"]["archived"], true);
+}
+
+#[tokio::test]
+async fn a_user_without_view_cannot_read_or_search_the_own_workspace() {
+    let h = H::new().await;
+    let target = h.session(&h.owner, &h.project_a).await;
+    h.file(&target, "target").await;
+    let sender = h.session(&h.ann, &h.project_a).await;
+    h.file(&sender, "sender").await;
+    assert!(!matches!(
+        h.read(&h.a, &sender, &target).await,
+        RunnerResponse::Error { .. }
+    ));
+    // The owner removes ann from the workspace.
+    let (st, _) = h
+        .call(
+            &h.owner,
+            Method::DELETE,
+            &format!("/workspaces/{}/members/{}", h.a, h.ann),
+            None,
+        )
+        .await;
+    assert!(st.is_success(), "{st}");
+    let before = h.read_calls().len();
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &target).await).0,
+        "forbidden"
+    );
+    assert_eq!(h.read_calls().len(), before, "the runner was not asked");
+    assert_eq!(
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some(&target), None)
+                .await
+        )
+        .0,
+        "forbidden"
+    );
+    let (hits, notes) = found(h.search(&h.a, &sender, "x", None, None, None).await);
+    assert!(hits.is_empty());
+    assert_eq!(notes[0]["code"], "forbidden");
+    assert!(h.search_calls().is_empty());
 }
 
 #[tokio::test]
