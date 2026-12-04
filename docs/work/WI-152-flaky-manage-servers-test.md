@@ -32,4 +32,4 @@
 ## Follow-ups
 
 - Decide the wanted behavior when the user opens settings before the lists load. The pane keeps the Instance target when the workspace list arrives. Add a test after the decision.
-- Run `scripts/check-all.sh` on Linux and Windows (acceptance criteria).
+- Orchestrator: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) passed on the merge commit `735d39f9`.
