@@ -15,6 +15,7 @@
 //! Pi events and pi commands are raw [`serde_json::Value`]. This crate does not parse them.
 
 pub mod client_ws;
+pub mod dotfiles;
 pub mod env_settings;
 pub mod executor;
 pub mod extensions;

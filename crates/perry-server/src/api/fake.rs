@@ -140,6 +140,11 @@ pub enum Call {
         session: SessionId,
         keys: Vec<perry_protocol::runner::RunnerSshKey>,
     },
+
+    SyncDotfiles {
+        workspace: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    },
     TerminalOpen {
         workspace: WorkspaceId,
         request: TerminalOpen,
@@ -1257,6 +1262,14 @@ impl RunnerClient for FakeRunner {
             session,
             keys,
         })
+    }
+
+    async fn sync_dotfiles(
+        &self,
+        workspace: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::SyncDotfiles { workspace, files })
     }
 
     fn exec_send(

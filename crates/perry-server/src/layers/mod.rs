@@ -17,6 +17,7 @@
 //! - Pushes of one workspace run one at a time. Each push reads the state inside the lock, so
 //!   an older change cannot overwrite a newer one.
 
+pub mod dotfiles;
 pub mod env;
 pub mod rules;
 
@@ -46,6 +47,9 @@ pub enum PushError {
     Secret(String),
     #[error("runner error: {0}")]
     Runner(#[from] RunnerError),
+    /// The effective dotfiles of the workspace break a rule. Nothing is pushed.
+    #[error("the dotfiles are not valid: {0}")]
+    Dotfiles(String),
 }
 
 fn proto_scope(scope: ConfigScope) -> perry_protocol::ConfigScope {
@@ -220,6 +224,17 @@ pub async fn push_workspace(
     // The SSH keys of the workspace agent (WI-164). They have their own message, so an old
     // runner still gets the layers and the secrets.
     crate::ssh_keys::push_workspace_keys(db, runner, workspace).await?;
+    // The dotfiles go after the config: a failure here does not undo the config push.
+    let merged = dotfiles::effective(db, &id).await?;
+    merged.check().map_err(PushError::Dotfiles)?;
+    match runner.sync_dotfiles(workspace, merged.to_entries()).await {
+        Ok(()) => {}
+        // A runner of an older version has no dotfiles. Its config is in sync.
+        Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => {
+            tracing::debug!(%workspace, "the runner does not support dotfiles");
+        }
+        Err(err) => return Err(err.into()),
+    }
     Ok(())
 }
 

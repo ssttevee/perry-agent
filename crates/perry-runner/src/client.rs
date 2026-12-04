@@ -1347,6 +1347,21 @@ impl RunnerClient {
         expect_ack(r)
     }
 
+    /// Replace the dotfiles of the workspace (the full effective set).
+    pub async fn sync_dotfiles(
+        &self,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::SyncDotfiles { id, files },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
     /// Answer a runner request ([`ClientEvent::Request`]). The answer goes out on the
     /// connection that is up now. When the connection is down, the runner has already failed
     /// the request with `disconnected`, so the answer is dropped.

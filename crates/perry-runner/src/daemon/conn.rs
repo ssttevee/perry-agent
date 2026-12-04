@@ -514,6 +514,31 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::SyncDotfiles { id, files } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    // The layers lock also orders the dotfile writes with the config pushes.
+                    let _guard = core.state.layers_lock.lock().await;
+                    let ws_root = core.state.config.ws_root.clone();
+                    let home = core.state.config.home_dir.clone();
+                    let known_hosts = core.state.config.known_hosts_default.clone();
+                    let result = match home {
+                        // No home and nothing to write: there is nothing to do.
+                        None if files.is_empty() => Ok(()),
+                        None => Err(OpError::new(
+                            "dotfiles_failed",
+                            "the runner has no home folder (HOME)",
+                        )),
+                        Some(home) => tokio::task::spawn_blocking(move || {
+                            super::dotfiles::sync(&home, &ws_root, known_hosts.as_deref(), files)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string()))),
+                    };
+                    core.reply(id, result.map(|()| RunnerToServer::Ack { id }))
+                        .await;
+                });
+            }
             ServerToRunner::ChatDir { id, op } => {
                 let core = self.clone();
                 tokio::spawn(async move {

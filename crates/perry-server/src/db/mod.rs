@@ -26,6 +26,7 @@ mod agent_actions;
 mod attachments;
 mod config;
 mod crypto;
+mod dotfiles;
 mod enums;
 mod env_settings;
 mod error;
@@ -53,6 +54,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 pub use access::{Action, role_allows};
 pub use agent_actions::{AgentActionRow, NewAgentAction};
 pub use crypto::SecretsKey;
+pub use dotfiles::DotfileRow;
 pub use enums::*;
 pub use env_settings::{EnvList, EnvRow};
 pub use error::{DbError, Result};

@@ -145,7 +145,7 @@ async fn start_delegate(
                 cwd: row.cwd.clone(),
                 pi_session_file: None,
                 model: row.model.clone(),
-                env: Default::default(),
+                env: super::git_author::session_env(st, row).await,
                 delegate: true,
                 fork_from: None,
                 side_chat_of: None,

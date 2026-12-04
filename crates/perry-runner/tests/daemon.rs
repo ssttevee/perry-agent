@@ -1177,6 +1177,73 @@ async fn sync_config_over_the_wire() {
     fx.finish().await;
 }
 
+#[tokio::test]
+async fn sync_dotfiles_over_the_wire() {
+    use perry_protocol::dotfiles::DotfileEntry;
+    let home = TempDir::new().unwrap();
+    let home_path = home.path().to_owned();
+    let fx = Fixture::with(|c| c.home_dir = Some(home_path)).await;
+    let (client, _rx) = fx.client().await;
+    let file = |path: &str, content: &str| DotfileEntry {
+        path: path.to_owned(),
+        content: content.to_owned(),
+    };
+    client
+        .sync_dotfiles(vec![
+            file(".gitconfig", "[a]\n"),
+            file(".ssh/config", "Host x"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".gitconfig")).unwrap(),
+        "[a]\n"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.path().join(".ssh/config"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // The manifest is on the workspace volume, not in the home.
+    assert!(fx.ws().join(".perry/dotfiles.json").exists());
+    // A file that is not in the new set is removed.
+    client
+        .sync_dotfiles(vec![file(".gitconfig", "[a]\n")])
+        .await
+        .unwrap();
+    assert!(!home.path().join(".ssh/config").exists());
+    // A path outside the rules is refused and nothing changes.
+    let r = client
+        .sync_dotfiles(vec![file("../x", "1"), file(".gitconfig", "[b]\n")])
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".gitconfig")).unwrap(),
+        "[a]\n"
+    );
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn sync_dotfiles_needs_a_home_folder() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    // An empty set needs no home.
+    client.sync_dotfiles(Vec::new()).await.unwrap();
+    let file = perry_protocol::dotfiles::DotfileEntry {
+        path: ".a".to_owned(),
+        content: "1".to_owned(),
+    };
+    let r = client.sync_dotfiles(vec![file]).await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "dotfiles_failed"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
 /// A pi program for the model query tests. It runs the fake pi and logs each start.
 /// A file `fail` in the fixture dir makes `get_available_models` fail.
 fn model_pi(dir: &Path) -> PathBuf {
