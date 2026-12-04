@@ -122,10 +122,24 @@ async fn two_different_passphrases_send_nothing_and_clear_the_inputs(cx: &mut Te
     assert!(env.fixture.ssh_key_calls().is_empty());
     // A bad name stops the request before it starts.
     page.update_in(cx, |p, window, cx| {
-        p.test_fill("-bad", "", "", "", window, cx);
+        p.test_fill("-bad", PASS, PASS, KEY, window, cx);
         p.test_generate(window, cx);
     });
     assert!(page.read_with(cx, |p, _| p.test_error().is_some()));
+    // The failed check kept no secret.
+    assert!(secrets_empty(&page, cx));
+    // The same for the import form: a bad name and an empty key.
+    page.update_in(cx, |p, window, cx| {
+        p.test_open(true, window, cx);
+        p.test_fill("-bad", "", "", KEY, window, cx);
+        p.test_import(window, cx);
+    });
+    assert!(secrets_empty(&page, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill("fine", "", "", "  \n ", window, cx);
+        p.test_import(window, cx);
+    });
+    assert!(secrets_empty(&page, cx));
     assert!(env.fixture.ssh_key_calls().is_empty());
     env.store.shutdown();
 }
@@ -283,4 +297,37 @@ async fn a_user_who_is_not_an_admin_has_no_instance_page(cx: &mut TestAppContext
             .is_some()
     );
     env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_older_server_gives_a_clear_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_ssh_keys_supported(false));
+    let (_pane, page) = page(&env, ws_target(&env), Section::AccountSshKeys, cx);
+    wait_for(cx, "the error", |cx| {
+        page.read_with(cx, |p, _| p.test_load_error().is_some())
+    });
+    let text = page.read_with(cx, |p, _| p.test_load_error().unwrap().to_owned());
+    assert!(text.contains("no SSH keys yet"), "{text}");
+    env.store.shutdown();
+}
+
+#[test]
+fn an_error_with_a_secret_is_replaced() {
+    use super::ssh_keys::scrub;
+    use perry_client_core::Error;
+    let api = |m: &str| Error::Api {
+        status: 400,
+        code: "invalid_request".into(),
+        message: m.into(),
+    };
+    // A plain message stays.
+    let kept = scrub(api("the key is not in the OpenSSH format"), KEY.lines());
+    assert!(matches!(kept, Error::Api { .. }));
+    // A message that has the passphrase, or a line of the key, goes.
+    let gone = scrub(api("bad passphrase test-pass-phrase"), [PASS].into_iter());
+    assert!(matches!(gone, Error::Network(ref t) if t.is_empty()));
+    let gone = scrub(api("cannot read AAAAtestonly"), KEY.lines());
+    let text = format!("{gone} {gone:?}");
+    assert!(!text.contains("AAAAtestonly"));
 }

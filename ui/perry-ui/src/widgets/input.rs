@@ -340,6 +340,16 @@ impl TextInput {
         self.masked
     }
 
+    /// `true` if the text of a layout is the text that the input holds now. A hidden input keeps
+    /// the masked text in its layout (no copy of the secret), so it compares with that.
+    fn layout_is_current(&self, layout_text: &str) -> bool {
+        if self.masked && !self.content.is_empty() {
+            layout_text == self.display_text()
+        } else {
+            layout_text == self.content.as_ref()
+        }
+    }
+
     /// The text as the input draws it.
     pub fn display_text(&self) -> String {
         if self.masked {
@@ -352,6 +362,19 @@ impl TextInput {
         } else {
             self.content.to_string()
         }
+    }
+
+    /// Drop the text at once, with no window (a secret that must not stay). The cursor goes to
+    /// the start and the layout is dropped.
+    pub fn wipe(&mut self, cx: &mut Context<Self>) {
+        self.content = "".into();
+        self.selected_range = 0..0;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.layout = None;
+        self.scroll_y = Pixels::ZERO;
+        cx.emit(Changed);
+        cx.notify();
     }
 
     /// Replace the text. The cursor goes to the end.
@@ -869,7 +892,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.layout.as_ref()?;
-        if layout.text != self.content {
+        if !self.layout_is_current(&layout.text) {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
@@ -889,7 +912,7 @@ impl EntityInputHandler for TextInput {
         let Some(layout) = self.layout.as_ref() else {
             return Vec::new();
         };
-        if layout.text != self.content {
+        if !self.layout_is_current(&layout.text) {
             return Vec::new();
         }
         let range = self.range_from_utf16(&range_utf16);
@@ -908,7 +931,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let layout = self.layout.as_ref()?;
-        if layout.text != self.content {
+        if !self.layout_is_current(&layout.text) {
             return None;
         }
         let local = layout.bounds.localize(&point)?;
@@ -970,6 +993,7 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
+        let input_masked = input.masked;
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
@@ -1093,7 +1117,10 @@ impl Element for TextElement {
                 theme.primary,
             ));
         }
-        layout.text = content;
+        // A hidden input keeps no copy of its text in the frame state: it has the masked text.
+        if !(input_masked && !content.is_empty()) {
+            layout.text = content;
+        }
         let lines = std::mem::take(&mut layout.lines);
         PrepaintState {
             lines,

@@ -665,12 +665,20 @@ impl SessionPane {
         v
     }
 
+    /// Drop the text of the dialog input (a password must not stay when the dialog goes).
+    fn wipe_dialog_input(&mut self, cx: &mut Context<Self>) {
+        if let Some(input) = self.ui.as_ref().and_then(|a| a.input.as_ref()) {
+            input.update(cx, |i, cx| i.wipe(cx));
+        }
+    }
+
     fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let requests = self.model.read(cx).store.ui_requests(self.key);
         let current = dialog::current(&requests);
         match (&self.ui, current) {
             (Some(a), Some(d)) if a.dialog.id == d.id => {}
             (_, Some(d)) => {
+                self.wipe_dialog_input(cx);
                 let input = match &d.kind {
                     DialogKind::Input {
                         placeholder,
@@ -704,7 +712,10 @@ impl SessionPane {
                     answering: false,
                 });
             }
-            (_, None) => self.ui = None,
+            (_, None) => {
+                self.wipe_dialog_input(cx);
+                self.ui = None;
+            }
         }
         cx.notify();
     }
@@ -930,6 +941,12 @@ impl SessionPane {
         }
         active.answering = true;
         active.error = None;
+        // A password leaves the dialog now, for a value and for a cancel. The request is the
+        // only place that holds it. After a failure the dialog gets a new empty input.
+        let password = matches!(active.dialog.kind, DialogKind::Input { password: true, .. });
+        if password && let Some(input) = active.input.take() {
+            input.update(cx, |i, cx| i.wipe(cx));
+        }
         let id = active.dialog.id.clone();
         let store = self.model.read(cx).store.clone();
         let key = self.key;
@@ -942,7 +959,24 @@ impl SessionPane {
                     a.answering = false;
                     // On success the store removes the request. The event closes the dialog.
                     if let Err(e) = result {
-                        a.error = Some(format!("The answer was not sent: {e}"));
+                        if password {
+                            // The text of the error can come from the server. A fixed text
+                            // cannot show the password again.
+                            a.error = Some(
+                                "The answer was not sent. Enter the passphrase again.".to_owned(),
+                            );
+                            let placeholder = match &a.dialog.kind {
+                                DialogKind::Input { placeholder, .. } => placeholder.clone(),
+                                _ => String::new(),
+                            };
+                            a.input = Some(cx.new(|cx| {
+                                let mut input = TextInput::single_line(&placeholder, cx);
+                                input.set_masked(true, cx);
+                                input
+                            }));
+                        } else {
+                            a.error = Some(format!("The answer was not sent: {e}"));
+                        }
                     }
                 }
                 cx.notify();

@@ -73,6 +73,19 @@ fn masked_input(
     })
 }
 
+/// Replace an error whose text has a secret (or a line of a secret) with a plain network error.
+/// The server never echoes a secret. This keeps a bad server or a proxy from showing one again.
+pub(super) fn scrub<'a>(
+    error: perry_client_core::Error,
+    secrets: impl Iterator<Item = &'a str>,
+) -> perry_client_core::Error {
+    let text = format!("{error} {error:?}");
+    if secrets.filter(|s| !s.is_empty()).any(|s| text.contains(s)) {
+        return perry_client_core::Error::Network(String::new());
+    }
+    error
+}
+
 impl SshKeysView {
     pub fn new(
         ctx: Ctx,
@@ -182,6 +195,11 @@ impl SshKeysView {
                 }
                 this.keys = match result {
                     Ok(items) => Load::Ready(items),
+                    // An older server has no SSH key routes.
+                    Err(perry_client_core::Error::Api { status: 404, .. }) => Load::Failed(
+                        "This server has no SSH keys yet. Update the server to use them."
+                            .to_owned(),
+                    ),
                     Err(e) => Load::Failed(error_text(&e)),
                 };
                 cx.notify();
@@ -205,6 +223,8 @@ impl SshKeysView {
         let name = match ssh_key_name(self.name.read(cx).text()) {
             Ok(n) => n,
             Err(e) => {
+                // The user types the secrets again. A failed check does not keep them.
+                self.clear_secrets(window, cx);
                 self.error = Some(e.to_owned());
                 cx.notify();
                 return;
@@ -229,9 +249,10 @@ impl SshKeysView {
             window,
             cx,
             async move {
-                store
+                let result = store
                     .generate_ssh_key(server, level, &name, passphrase.as_deref())
-                    .await
+                    .await;
+                result.map_err(|e| scrub(e, passphrase.as_deref().into_iter()))
             },
             |this, result, window, cx| this.finished(result, "created", true, window, cx),
         );
@@ -245,6 +266,8 @@ impl SshKeysView {
         let name = match ssh_key_name(self.name.read(cx).text()) {
             Ok(n) => n,
             Err(e) => {
+                // The user types the secrets again. A failed check does not keep them.
+                self.clear_secrets(window, cx);
                 self.error = Some(e.to_owned());
                 cx.notify();
                 return;
@@ -253,6 +276,7 @@ impl SshKeysView {
         // Send the key as pasted. The server reads it and refuses a bad format.
         let private_key = self.private_key.read(cx).text().to_owned();
         if private_key.trim().is_empty() {
+            self.clear_secrets(window, cx);
             self.error = Some("Paste the private key.".to_owned());
             cx.notify();
             return;
@@ -689,6 +713,13 @@ impl SshKeysView {
 
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub(crate) fn test_load_error(&self) -> Option<&str> {
+        match &self.keys {
+            Load::Failed(e) => Some(e),
+            _ => None,
+        }
     }
 
     pub(crate) fn test_busy(&self) -> bool {

@@ -29,6 +29,8 @@ pub(crate) struct SshKeys {
     workspace: Vec<Key>,
     /// The user keys, for each user number.
     users: HashMap<u64, Vec<Key>>,
+    /// `true`: the routes answer 404, like a server before design v11.
+    unsupported: bool,
     last_passphrase: Option<String>,
     last_private_key: Option<String>,
     /// The answer of the last password dialog: `Some(Some(text))` for a value, `Some(None)` for
@@ -171,6 +173,9 @@ fn with_sync(level: Level, pending: bool, mut response: Response) -> Response {
 
 /// Check the workspace and the rights. `write` asks for the right to change the keys.
 fn guard(st: &super::State_, level: Level, ws: Option<&str>, write: bool) -> Result<(), Response> {
+    if st.ssh_keys.unsupported {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "no such route"));
+    }
     let s = &st.settings;
     match level {
         Level::Global if write && !s.is_admin => Err(forbidden()),
@@ -341,6 +346,11 @@ pub(crate) fn keep_unlock_answer(sh: &Shared, answer: &Value) {
 }
 
 impl FixtureServer {
+    /// Make the SSH key routes answer 404 (`false`), like a server before design v11.
+    pub fn set_ssh_keys_supported(&self, supported: bool) {
+        self.shared.state.lock().unwrap().ssh_keys.unsupported = !supported;
+    }
+
     /// `true` if the last password dialog got this value. It does not reveal the value.
     pub fn last_unlock_answer_equals(&self, value: &str) -> bool {
         let st = self.shared.state.lock().unwrap();

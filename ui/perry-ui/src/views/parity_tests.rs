@@ -512,6 +512,8 @@ async fn a_password_dialog_can_be_cancelled(cx: &mut TestAppContext) {
         p.test_dialog_type("test-pass-phrase", window, cx)
     });
     click(cx, "ui-cancel");
+    // The typed passphrase is gone from the dialog at once, before the answer comes.
+    assert_eq!(s.pane.read_with(cx, |p, cx| p.test_dialog_text(cx)), None);
     wait_for(cx, "the cancel", |_| s.rig.fixture.last_unlock_cancelled());
     // A cancel sends no value.
     assert!(!s.rig.fixture.last_unlock_answer_equals("test-pass-phrase"));
