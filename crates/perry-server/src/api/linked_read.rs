@@ -672,6 +672,264 @@ pub(crate) async fn search_threads(
     Ok((hits, notes))
 }
 
+// ---- files (WI-154) ----
+
+/// The most characters of a query of a file search.
+const FILE_QUERY_MAX_CHARS: usize = QUERY_MAX_CHARS;
+
+/// The parameters of `RunnerRequest::ReadWorkspaceFiles`.
+#[derive(Debug, Clone, Default)]
+pub struct FilesQuery {
+    pub thread: Option<String>,
+    pub project: Option<String>,
+    pub workspace: Option<String>,
+    pub path: String,
+    pub query: Option<String>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
+/// The root that a call reads, and what to tell the model about it.
+struct Root {
+    workspace: db::Workspace,
+    path: String,
+    source: Value,
+}
+
+fn no_worktree(why: &str) -> ApiErr {
+    ApiErr::conflict(format!(
+        "no_worktree: {why}; read_thread with path needs a thread that has a worktree. Use project to read the main checkout"
+    ))
+}
+
+/// The root of a thread: the worktree of the session, or of its parent for a delegate or a side
+/// chat. The checks of a read of a thread run first (existence, link, archive, `View`).
+async fn thread_root(
+    st: &AppState,
+    sender: &db::Session,
+    own: &db::Workspace,
+    user: &db::User,
+    name: &str,
+) -> ApiResult<Root> {
+    let (row, workspace) = named_thread(st, sender, own, name).await?;
+    require_view(st, user, &workspace).await?;
+    // A delegate or a side chat has the worktree of its parent.
+    let effective = match &row.parent_session_id {
+        Some(parent) => st
+            .db
+            .get_session(parent)
+            .await?
+            .ok_or_else(|| no_worktree("the parent of this thread does not exist"))?,
+        None => row.clone(),
+    };
+    let worktree_id = effective
+        .worktree_id
+        .as_deref()
+        .ok_or_else(|| no_worktree("this thread has no worktree"))?;
+    let worktree = st
+        .db
+        .get_worktree(worktree_id)
+        .await?
+        .filter(|w| w.removed_at.is_none())
+        .ok_or_else(|| no_worktree("the worktree of this thread was removed"))?;
+    Ok(Root {
+        path: worktree.path,
+        source: json!({
+            "kind": "worktree",
+            "thread": {"id": row.id, "title": row.title},
+            "worktree_of": effective.id,
+        }),
+        workspace,
+    })
+}
+
+/// The project that `project` names: an id, or a name (or a slug) in the workspaces in scope.
+async fn find_project(
+    st: &AppState,
+    sender: &db::Session,
+    own: &db::Workspace,
+    user: &db::User,
+    project: &str,
+    workspace: Option<&str>,
+) -> ApiResult<(db::Project, db::Workspace)> {
+    if let Some(row) = st.db.get_project(project).await? {
+        let ws = if row.workspace_id == own.id {
+            own.clone()
+        } else {
+            st.db
+                .get_workspace(&row.workspace_id)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("workspace"))?
+        };
+        if let Some(filter) = workspace {
+            let named = if filter.eq_ignore_ascii_case("own") {
+                ws.id == own.id
+            } else {
+                matches_filter(&ws, filter)
+            };
+            if !named {
+                return Err(ApiErr::bad_request(
+                    "that project is not in the workspace that you named",
+                ));
+            }
+        }
+        if ws.id != own.id {
+            linked_pair(st, own, &ws).await?;
+            if row.archived_at.is_some() {
+                return Err(ApiErr::conflict(
+                    "that project is archived; the archived projects of a linked workspace cannot be read",
+                ));
+            }
+        }
+        return Ok((row, ws));
+    }
+    let wanted = project.trim().to_lowercase();
+    let scopes = scopes_of(st, sender, own, workspace, None).await?;
+    let mut found: Vec<(db::Project, db::Workspace)> = Vec::new();
+    for scope in scopes {
+        // A workspace that the model names must be viewable, else the call fails (403). A broad
+        // name search skips a workspace without the right, so it does not show its names.
+        if workspace.is_some() {
+            require_view(st, user, &scope.workspace).await?;
+        } else if !st
+            .db
+            .can(&user.id, Action::View, Some(&scope.workspace.id))
+            .await?
+        {
+            continue;
+        }
+        for row in st.db.list_projects(&scope.workspace.id, false).await? {
+            if row.name.to_lowercase() == wanted || row.slug.to_lowercase() == wanted {
+                found.push((row, scope.workspace.clone()));
+            }
+        }
+    }
+    match found.len() {
+        0 => Err(ApiErr::not_found(&format!("project \"{project}\""))),
+        1 => Ok(found.remove(0)),
+        n => Err(ApiErr::conflict(format!(
+            "{n} projects match the name \"{project}\"; give the id of the project, or the workspace"
+        ))),
+    }
+}
+
+async fn project_root(
+    st: &AppState,
+    sender: &db::Session,
+    own: &db::Workspace,
+    user: &db::User,
+    project: &str,
+    workspace: Option<&str>,
+) -> ApiResult<Root> {
+    let (row, ws) = find_project(st, sender, own, user, project, workspace).await?;
+    require_view(st, user, &ws).await?;
+    Ok(Root {
+        path: row.path,
+        source: json!({
+            "kind": "checkout",
+            "project": {"id": row.id, "name": row.name, "slug": row.slug},
+        }),
+        workspace: ws,
+    })
+}
+
+/// `RunnerRequest::ReadWorkspaceFiles`. Returns the result of the runner of the files, with the
+/// workspace and the source added. The checks run in this order: the parameters (400), the
+/// sessions, the project and the workspaces exist (404), the link and the archive (403, 409),
+/// the `View` right of the user (403), the worktree (409), and the rate limit (429).
+pub(crate) async fn read_workspace_files(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+    params: FilesQuery,
+) -> ApiResult<Value> {
+    let thread = params
+        .thread
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let project = params
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let workspace = params
+        .workspace
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match (thread, project) {
+        (Some(_), Some(_)) => {
+            return Err(ApiErr::bad_request("give thread or project, not both"));
+        }
+        (None, None) => return Err(ApiErr::bad_request("give thread or project")),
+        _ => {}
+    }
+    if thread.is_some() && workspace.is_some() {
+        return Err(ApiErr::bad_request(
+            "workspace works with project, not with thread",
+        ));
+    }
+    perry_runner::workspace_files::relative_parts(&params.path)
+        .map_err(|e| ApiErr::bad_request(e.message))?;
+    let query = match params.query.as_deref() {
+        None => None,
+        Some(q) => {
+            if q.trim().is_empty() {
+                return Err(ApiErr::bad_request("query must not be empty"));
+            }
+            if q.chars().count() > FILE_QUERY_MAX_CHARS {
+                return Err(ApiErr::bad_request(format!(
+                    "the query is longer than {FILE_QUERY_MAX_CHARS} characters"
+                )));
+            }
+            perry_runner::thread_search::parse_query(q).map_err(ApiErr::bad_request)?;
+            Some(q.to_owned())
+        }
+    };
+    if query.is_some() && params.offset.is_some() {
+        return Err(ApiErr::bad_request("offset does not work with query"));
+    }
+    let sender = sender_of(st, runner_workspace, session_id).await?;
+    let own = st
+        .db
+        .get_workspace(&sender.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    let user = acting_user(st, &sender).await?;
+    let root = match (thread, project) {
+        (Some(name), _) => thread_root(st, &sender, &own, &user, name).await?,
+        (_, Some(name)) => project_root(st, &sender, &own, &user, name, workspace).await?,
+        _ => unreachable!("checked above"),
+    };
+    if !st.linked_read.admit(&sender.id) {
+        return Err(rate_limited());
+    }
+    let reached = reach(
+        st,
+        &root.workspace,
+        st.runner.read_workspace_files(
+            mapping::id(&root.workspace.id)?,
+            root.path,
+            params.path,
+            query,
+            params.offset,
+            params.limit,
+        ),
+    )
+    .await;
+    let mut result = match reached {
+        Reached::Done(result) => result,
+        Reached::Invalid(message) => return Err(ApiErr::bad_request(message)),
+        Reached::Missing => return Err(ApiErr::not_found("path")),
+        Reached::Note(code, message) => return Err(note_error(code, message)),
+    };
+    result["workspace"] = json!(workspace_ref(&root.workspace)?);
+    result["own"] = json!(root.workspace.id == own.id);
+    result["source"] = root.source;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

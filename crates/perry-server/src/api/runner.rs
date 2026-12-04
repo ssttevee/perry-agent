@@ -437,6 +437,23 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Read or search files under a root of the workspace (WI-154). The root is a worktree or
+    /// a project checkout that the server names. An old runner answers `Rejected` with the code
+    /// `unsupported`. The default body fails.
+    async fn read_workspace_files(
+        &self,
+        _workspace: WorkspaceId,
+        _root: String,
+        _path: String,
+        _query: Option<String>,
+        _offset: Option<usize>,
+        _limit: Option<usize>,
+    ) -> Result<Value, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read workspace files".to_owned(),
+        ))
+    }
+
     /// Restart the idle pi process of a session on the same session file. The runner answers
     /// with the code `busy` while the agent runs. The default body fails.
     async fn reload_session(

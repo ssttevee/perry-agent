@@ -344,6 +344,23 @@ pub enum ServerToRunner {
         /// The most hits that the answer has.
         limit: u32,
     },
+    /// Read or search files under a root (WI-154, design-v9 section 12.1). The server names
+    /// `root` from its database (a worktree or a project checkout); `path` is the relative
+    /// path that the model gave. `query` makes a search of the files under `path`. Response:
+    /// `workspace_files_result`, or `error` with the code `invalid_input` (a bad path, a path
+    /// outside the root or a bad query) or `not_found`. A runner that does not know this
+    /// request answers `error` with the code `unsupported`.
+    ReadWorkspaceFiles {
+        id: RequestId,
+        root: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
     /// The first message. The runner closes the connection if the token is wrong.
     /// Response: `hello_ack`.
     Hello { token: String, protocol: u32 },
@@ -785,6 +802,12 @@ pub enum RunnerToServer {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         incomplete: bool,
     },
+    /// The answer to `read_workspace_files`: a directory, a file page, a binary note or the
+    /// hits of a search. The field `kind` of `result` tells which one.
+    WorkspaceFilesResult {
+        id: RequestId,
+        result: Value,
+    },
     /// The answer to `pi_schemas`.
     PiSchemasResult {
         id: RequestId,
@@ -935,6 +958,28 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Read or search the files of a session worktree or of a project checkout, in the own
+    /// workspace or in a linked workspace (WI-154, design-v9 section 12.1). Give `thread` (an
+    /// id or `parent`) or `project` (an id, or a name; `workspace` narrows a name). `path` is
+    /// relative to the root (`""` is the root). `query` searches the files under `path`.
+    /// Response: `workspace_files`, or `error` with the code `invalid_input`, `not_found`,
+    /// `forbidden`, `conflict`, `rate_limited`, `unsupported` or `unavailable`.
+    ReadWorkspaceFiles {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
     /// Send a message from `session_id` to `target_session_id` in a linked workspace (WI-143,
     /// design-v9 section 5). Response: `message_delivered`, or `error` with the code
     /// `not_found`, `invalid_input`, `forbidden`, `conflict` or `rate_limited`.
@@ -1020,6 +1065,11 @@ pub enum RunnerResponse {
     /// The answer to `read_linked_thread`: the page, with `thread` (and its workspace) set.
     LinkedThreadPage {
         page: Value,
+    },
+    /// The answer to `read_workspace_files`: the result of the runner of the files, with the
+    /// workspace and the root name added by the server.
+    WorkspaceFiles {
+        result: Value,
     },
     /// The answer to `search_threads`: the hits, newest first, and a note for each workspace
     /// that the search did not cover completely.

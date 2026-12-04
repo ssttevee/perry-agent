@@ -605,3 +605,159 @@ async fn the_server_reads_and_searches_files_in_the_session_directory_only() {
     assert!(!fx.log().exists());
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn the_server_reads_files_under_a_root_in_the_workspace_only() {
+    use perry_runner::client::ClientError;
+
+    let fx = Fixture::new().await;
+    let ws = fx.dir.path().join("ws");
+    let root = ws.join("worktrees/app/w1");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\nlet needle = 1;\n").unwrap();
+    std::fs::write(fx.dir.path().join("outside.txt"), "SECRET needle\n").unwrap();
+    let root_text = root.display().to_string();
+    // A file page, a directory list and a search.
+    let page = fx
+        .client
+        .read_workspace_files(root_text.clone(), "src/main.rs".into(), None, Some(2), None)
+        .await
+        .unwrap();
+    assert_eq!(page["kind"], "file");
+    assert_eq!(page["lines"], json!(["let needle = 1;"]));
+    assert_eq!(page["total_lines"], 2);
+    let list = fx
+        .client
+        .read_workspace_files(root_text.clone(), "".into(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(list["entries"][0]["name"], "src");
+    let found = fx
+        .client
+        .read_workspace_files(
+            root_text.clone(),
+            ".".into(),
+            Some("NEEDLE".into()),
+            None,
+            Some(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["hits"][0]["path"], "src/main.rs");
+    assert_eq!(found["hits"][0]["line"], 2);
+    // A path outside the root, and a bad query, are refused.
+    for (path, query) in [
+        ("../../../../outside.txt", None),
+        ("src", Some("\"open".to_owned())),
+    ] {
+        match fx
+            .client
+            .read_workspace_files(root_text.clone(), path.into(), query, None, None)
+            .await
+        {
+            Err(ClientError::Remote { code, .. }) => assert_eq!(code, "invalid_input", "{path}"),
+            other => panic!("expected a refusal for {path}, got {other:?}"),
+        }
+    }
+    // A root outside the workspace container is refused, and a missing root is not found.
+    match fx
+        .client
+        .read_workspace_files(
+            fx.dir.path().display().to_string(),
+            "outside.txt".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+    {
+        Err(ClientError::Remote { code, .. }) => assert_eq!(code, "invalid_input"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    match fx
+        .client
+        .read_workspace_files(
+            ws.join("gone").display().to_string(),
+            "".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+    {
+        Err(ClientError::Remote { code, .. }) => assert_eq!(code, "not_found"),
+        other => panic!("expected not_found, got {other:?}"),
+    }
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn the_loopback_sends_a_file_read_to_the_server() {
+    let fx = Fixture::new().await;
+    let me = fx
+        .start_parent(&fx.parent_file(&[user("p1", "start")]))
+        .await;
+    let c = creds(&fx.start_line(me));
+    let result = json!({"kind": "dir", "entries": [], "workspace": {"slug": "fabrum"}});
+    reply_with(
+        &fx,
+        RunnerResponse::WorkspaceFiles {
+            result: result.clone(),
+        },
+    );
+    // An empty path is the root. The words of the query are decoded.
+    let (status, got) = get(
+        &c,
+        "/threads/files?project=app&workspace=Fab%20rum&path=&query=two+words&limit=9",
+    )
+    .await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got, result);
+    let (status, _) = get(
+        &c,
+        "/threads/files?thread=parent&path=src%2Fmain.rs&offset=11",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        fx.others.lock().unwrap().as_slice(),
+        &[
+            RunnerRequest::ReadWorkspaceFiles {
+                session_id: me,
+                thread: None,
+                project: Some("app".into()),
+                workspace: Some("Fab rum".into()),
+                path: String::new(),
+                query: Some("two words".into()),
+                offset: None,
+                limit: Some(9),
+            },
+            RunnerRequest::ReadWorkspaceFiles {
+                session_id: me,
+                thread: Some("parent".into()),
+                project: None,
+                workspace: None,
+                path: "src/main.rs".into(),
+                query: None,
+                offset: Some(11),
+                limit: None,
+            },
+        ]
+    );
+    // A missing path and a bad number are 400. A server refusal keeps its status.
+    assert_eq!(get(&c, "/threads/files?thread=parent").await.0, 400);
+    assert_eq!(
+        get(&c, "/threads/files?thread=parent&path=&limit=x")
+            .await
+            .0,
+        400
+    );
+    reply_with(
+        &fx,
+        failure("conflict", "no_worktree: this thread has no worktree"),
+    );
+    assert_eq!(get(&c, "/threads/files?thread=parent&path=").await.0, 409);
+    reply_with(&fx, failure("unsupported", "too old"));
+    assert_eq!(get(&c, "/threads/files?thread=parent&path=").await.0, 501);
+    fx.finish().await;
+}

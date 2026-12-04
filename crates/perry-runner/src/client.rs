@@ -1177,6 +1177,36 @@ impl RunnerClient {
         }
     }
 
+    /// Read or search files under a root of this workspace (WI-154). The root is a worktree or a
+    /// project checkout. Returns the result of the runner.
+    pub async fn read_workspace_files(
+        &self,
+        root: String,
+        path: String,
+        query: Option<String>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<serde_json::Value, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReadWorkspaceFiles {
+                    id,
+                    root,
+                    path,
+                    query,
+                    offset,
+                    limit,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::WorkspaceFilesResult { result, .. } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Restart the idle pi process of a session on the same session file.
     pub async fn reload_session(&self, session_id: SessionId) -> Result<(), ClientError> {
         let r = self
@@ -1875,6 +1905,7 @@ impl Conn<'_> {
             | RunnerToServer::ExportResult { id, .. }
             | RunnerToServer::ThreadFileResult { id, .. }
             | RunnerToServer::ThreadFilesSearchResult { id, .. }
+            | RunnerToServer::WorkspaceFilesResult { id, .. }
             | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::ListProviderModelsResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {

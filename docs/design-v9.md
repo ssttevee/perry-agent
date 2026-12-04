@@ -337,6 +337,31 @@ New parameters of `read_thread`: `path?: string`, `project?: string` and `offset
 - Rights and limits: as section 9.3 and 9.4. The user of the last prompt needs `View` in the workspace of the files. File reads and searches count in the same rate limit (30 for each minute).
 - Path of a call: as section 9.1. The server names the root (from its database: the worktree of the session, or the checkout of the project). The model gives only the relative path. An old runner answers `unsupported`.
 
+Decisions of WI-154:
+
+Messages (`perry-protocol/src/runner.rs`, all additive):
+
+- Runner to server: `RunnerRequest::ReadWorkspaceFiles {session_id, thread?, project?, workspace?, path, query?, offset?, limit?}` answers `WorkspaceFiles {result}`. Loopback route: `GET /threads/files`. `path` is always sent, and `""` is the root.
+- Server to runner: `ServerToRunner::ReadWorkspaceFiles {id, root, path, query?, offset?, limit?}` answers `WorkspaceFilesResult {id, result}`. An old runner answers `unsupported`, and the model gets 501 with the text that the workspace must update.
+- The own workspace uses the same route. The text above says that the runner answers without the server, but the right of the user (the user of the last prompt) and the shared rate limit are in the database and in the memory of the server. So the server decides, and it sends the root to the runner of the own workspace. The runner does not need a copy of the rights and the counts.
+
+Server (`api/linked_read.rs`, `read_workspace_files`):
+
+- The checks run in this order: the parameters (400): exactly one of `thread` and `project`, `workspace` only with `project`, a relative `path`, a valid `query`, no `offset` with `query`. Then the sessions, the project and the workspaces exist (404). Then the link and the archive rules of section 9.5 (403, 409): for a linked workspace the thread or project must not be archived; the own workspace needs no link and can be archived. Then `View` for the user of the last prompt (403). Then the worktree (409 `no_worktree`). Then the rate limit (429). `no_worktree` comes after `View`, so a user without the right cannot learn if a worktree exists.
+- Root of a thread: the worktree path (`worktrees.path`) of the session. A session with a parent (a delegate or a side chat) uses the worktree of its parent. A chat, a session in the checkout and a removed worktree give 409 with the text `no_worktree`. The server does not use `sessions.cwd`.
+- Root of a project: `projects.path`. `project` is first tried as an id. Else it is a name or a slug (no case) among the projects that are not archived in the workspaces in scope: the own workspace and the linked workspaces that are not archived, or only the workspace that `workspace` names (`own`, an id, a slug or a name). A broad name search skips a workspace where the user has no `View`. A named workspace without `View` gives 403. No match gives 404. More than one gives 409, and the text asks for the id or the workspace. An id with a `workspace` that does not fit gives 400.
+- The answer is the result of the runner with three fields added: `workspace` (id, name, slug), `own` and `source` (`kind` `worktree` with the `thread` and `worktree_of`, or `kind` `checkout` with the `project`). The root path is not in the answer.
+- File reads and searches count in the same rate limit as the transcript reads and searches (30 for each minute). The wait for the runner is 5 seconds (section 9.5).
+
+Runner (`perry-runner/src/workspace_files.rs`, `daemon/conn.rs`):
+
+- Two checks of the root: the root must be inside `ws_root`, and it must exist (`not_found`). The path has no NUL, no `..`, no root and no prefix. The root and the target are resolved with `canonicalize`, and the target must be inside the resolved root. A link inside the root that ends inside is fine. A path that leads outside gives `invalid_input` (400). A `.` part is ignored.
+- Known limit: a link that another process swaps between the check and the open can still lead outside. The agents of a workspace write to the same worktrees, so they can reach these files already. The check stops a link that is there, and a mistake of the model.
+- A directory gives `kind: dir` with the entries sorted by name (the kind comes from the link, so a link is not followed), `total_entries` and `truncated`. A directory of 500 entries or less is complete.
+- A file gives `kind: file` with `lines` (text of each line, lossy UTF-8), `offset`, `total_lines`, `next_offset` and `size`. The page ends at `limit` lines (default 400, at most 2000) or at 256 KiB of text. The first line of a page is always in it. A line over 256 KiB is cut and ends with ` [line cut]`, so `next_offset` always moves on. `offset` 0 or `limit` 0 gives 400. `total_lines` is `null` when the file is over 64 MiB. A file is binary when its first 8 KiB have a NUL byte (`kind: binary`, no content). Other bad UTF-8 shows as the replacement character.
+- A search (`kind: search`) uses `thread_search::parse_query` and the fold of the transcript search, for each line. A hit is `{path, line, text}`, with `text` cut to 300 characters around the match (white space collapsed). Hits are in the order of the walk, sorted by file name. `limit` default 50, at most 200. The walk starts at the root, so the `.gitignore` files above the start path apply (nested files and `!` rules too). The git global file and the files above the root do not apply. A file without `.git` still uses its `.gitignore`. It skips `.git`, binary files, files over 1 MiB (counted in `skipped_large`), and each link and special file. Hidden files are searched. The time limit of 3.5 seconds is checked at each entry and at each 256 lines, so a large file also stops. The answer has `incomplete` for this, and `limit_reached` when `limit` hits were found. The walk uses the crate `ignore` (version 0.4).
+- Own-workspace tool text: the tool tells the model to use its normal file tools for its own worktree.
+
 ### 12.2 New sessions (WI-155)
 
 New parameters of `message_session`: `project?: string`, `workspace?: string` and `title?: string`. `session` becomes optional.

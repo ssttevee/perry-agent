@@ -2181,6 +2181,22 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn read_workspace_files(
+        &self,
+        workspace: WorkspaceId,
+        root: String,
+        path: String,
+        query: Option<String>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<serde_json::Value, RunnerError> {
+        self.client(workspace)
+            .await?
+            .read_workspace_files(root, path, query, offset, limit)
+            .await
+            .map_err(map_err)
+    }
+
     async fn fork_session(
         &self,
         workspace: WorkspaceId,

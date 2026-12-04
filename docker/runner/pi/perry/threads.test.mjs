@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { THREAD_PARAMETERS, formatList, formatPage, formatSearch, readThread, readThreadsConfig } from "./threads.ts";
+import { THREAD_PARAMETERS, formatFiles, formatList, formatPage, formatSearch, readThread, readThreadsConfig } from "./threads.ts";
 
 function server(handler) {
   return new Promise((resolve) => {
@@ -197,14 +197,125 @@ test("a page of a linked thread names its workspace", async () => {
   assert.doesNotMatch(formatPage({ ...page, thread: { id: "t-1", title: "Own" } }), / of workspace /);
 });
 
-test("the tool has the three modes and no second tool", () => {
+test("the tool has the four modes and no second tool", () => {
   assert.deepEqual(Object.keys(THREAD_PARAMETERS.properties), [
     "thread",
     "query",
     "workspace",
+    "path",
+    "project",
+    "offset",
     "before",
     "limit",
     "max_chars_per_item",
   ]);
   assert.equal(THREAD_PARAMETERS.required, undefined);
+});
+
+const source = {
+  workspace: { id: "w-2", name: "Fabrum", slug: "fabrum" },
+  source: { kind: "worktree", thread: { id: "t-9", title: "Button work" } },
+};
+
+test("files mode calls /threads/files, keeps an empty path and passes the selectors", async () => {
+  const { s, calls, url } = await server(() => [200, { kind: "dir", path: "", entries: [], ...source }]);
+  await readThread(cfg(url), { thread: "t-9", path: "" });
+  await readThread(cfg(url), { project: "My App", workspace: "fabrum", path: "src/a b.rs", offset: 11, limit: 5 });
+  await readThread(cfg(url), { thread: "t-9", path: ".", query: "two words", limit: 9 });
+  // before and max_chars_per_item belong to the transcript read: they are not sent.
+  await readThread(cfg(url), { thread: "t-9", path: "x", before: 3, max_chars_per_item: 9 });
+  s.close();
+  assert.equal(calls[0].url, "/threads/files?thread=t-9&path=");
+  assert.equal(calls[1].url, "/threads/files?project=My+App&workspace=fabrum&path=src%2Fa+b.rs&offset=11&limit=5");
+  assert.equal(calls[2].url, "/threads/files?thread=t-9&path=.&query=two+words&limit=9");
+  assert.equal(calls[3].url, "/threads/files?thread=t-9&path=x");
+});
+
+test("bad file calls fail before the runner, and the other modes are not changed", async () => {
+  const { s, calls, url } = await server(() => [200, { threads: [] }]);
+  for (const params of [
+    { path: "a" },
+    { project: "p" },
+    { thread: "t", project: "p", path: "" },
+    { thread: "t", path: "", workspace: "own" },
+    { thread: "t", path: "a", query: "x", offset: 2 },
+    { thread: "t", offset: 2 },
+    { path: "a", query: "  " },
+  ]) {
+    const result = await readThread(cfg(url), params);
+    assert.equal(result.isError, true, JSON.stringify(params));
+  }
+  assert.equal(calls.length, 0);
+  // Without path, the modes work as before.
+  await readThread(cfg(url), {});
+  await readThread(cfg(url), { thread: "t-1", limit: 2 });
+  await readThread(cfg(url), { query: "x", workspace: "own" });
+  s.close();
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    ["/threads", "/threads/t-1/entries?limit=2", "/threads/search?query=x&workspace=own"],
+  );
+});
+
+test("a directory, a file page, a binary file and a search are shown for the model", () => {
+  const dir = formatFiles({
+    kind: "dir",
+    path: "src",
+    total_entries: 3,
+    truncated: true,
+    entries: [
+      { name: "a.rs", kind: "file", size: 12 },
+      { name: "util", kind: "dir" },
+      { name: "cur", kind: "link" },
+    ],
+    ...source,
+  });
+  assert.match(dir, /^Directory "src" of the worktree of thread "Button work" \(t-9\) in workspace "Fabrum" \(fabrum\): 3 entries\./);
+  assert.match(dir, /- a\.rs \(12 bytes\)\n- util\/\n- cur@/);
+  assert.match(dir, /Only the first 3 entries/);
+  const file = formatFiles({
+    kind: "file",
+    path: "src/a.rs",
+    offset: 10,
+    lines: ["fn a() {}", "fn b() {}"],
+    total_lines: 50,
+    next_offset: 12,
+    ...source,
+  });
+  assert.match(file, /10: fn a\(\) \{\}\n11: fn b\(\) \{\}/);
+  assert.match(file, /50 lines in total/);
+  assert.match(file, /thread=t-9, path="src\/a\.rs" and offset=12/);
+  assert.match(formatFiles({ kind: "file", path: "a", offset: 90, lines: [], total_lines: 5, ...source }), /No line from line 90/);
+  const checkout = { workspace: source.workspace, source: { kind: "checkout", project: { id: "p-1", name: "App" } } };
+  assert.match(formatFiles({ kind: "binary", path: "a.png", size: 99, ...checkout }), /main checkout of project "App".*binary file \(99 bytes\)/);
+  const found = formatFiles({
+    kind: "search",
+    path: "",
+    hits: [{ path: "src/a.rs", line: 4, text: "needle here" }],
+    incomplete: true,
+    limit_reached: true,
+    skipped_large: 2,
+    ...checkout,
+  });
+  assert.match(found, /^1 hit in the files under the root of the main checkout of project "App"/);
+  assert.match(found, /- src\/a\.rs:4: needle here/);
+  assert.match(found, /time limit/);
+  assert.match(found, /more hits/);
+  assert.match(found, /2 file\(s\) over 1 MiB/);
+  assert.match(formatFiles({ kind: "search", path: "src", hits: [], ...checkout }), /^No hit in the files under "src"/);
+});
+
+test("a failure of a file read is an error result with the reason", async () => {
+  for (const [status, message] of [
+    [409, "no_worktree: this thread has no worktree"],
+    [400, "the path leads outside the root"],
+    [403, "user ann cannot view workspace Fabrum"],
+    [501, 'the runner of workspace "Old" is too old for this request; that workspace must update'],
+  ]) {
+    const { s, url } = await server(() => [status, { message }]);
+    const result = await readThread(cfg(url), { thread: "t", path: "" });
+    s.close();
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, `cannot read the thread: ${message}`);
+  }
 });

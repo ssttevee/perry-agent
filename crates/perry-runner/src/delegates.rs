@@ -736,6 +736,9 @@ impl Delegates {
                 self.message_session(caller, body).await
             }
             (Method::GET, ["threads"]) => self.threads(caller).await,
+            (Method::GET, ["threads", "files"]) => {
+                self.workspace_files(caller, query.as_deref()).await
+            }
             (Method::GET, ["threads", "search"]) => {
                 self.search_threads(caller, query.as_deref()).await
             }
@@ -1063,6 +1066,7 @@ impl Delegates {
                 RunnerResponse::ReadableThreads { .. }
                 | RunnerResponse::LinkedThreadPage { .. }
                 | RunnerResponse::ThreadSearch { .. }
+                | RunnerResponse::WorkspaceFiles { .. }
                 | RunnerResponse::LinkedSessions { .. }
                 | RunnerResponse::MessageDelivered { .. }
                 | RunnerResponse::Executors { .. }
@@ -1314,6 +1318,47 @@ impl Delegates {
                 StatusCode::OK,
                 &json!({"hits": hits, "notes": notes}),
             )),
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
+    }
+
+    /// `GET /threads/files?thread=&project=&workspace=&path=&query=&offset=&limit=`: read or
+    /// search files in a worktree or a project checkout (WI-154). The server names the root,
+    /// checks the right of the user and counts the call. `path` can be empty (the root).
+    async fn workspace_files(&self, caller: TokenInfo, query: Option<&str>) -> HttpResult {
+        let bad = |m: &str| HttpError(StatusCode::BAD_REQUEST, "bad_request", m.to_owned());
+        let pick = |key: &str| {
+            crate::workspace_messages::query_value(query, key).filter(|v| !v.trim().is_empty())
+        };
+        let number = |key: &str| -> Result<Option<usize>, HttpError> {
+            match crate::workspace_messages::query_value(query, key) {
+                Some(v) if !v.is_empty() => v
+                    .parse::<usize>()
+                    .map(Some)
+                    .map_err(|_| bad(&format!("{key} must be a whole number"))),
+                _ => Ok(None),
+            }
+        };
+        let path = crate::workspace_messages::query_value(query, "path")
+            .ok_or_else(|| bad("path is missing"))?;
+        let answer = self
+            .ask_server(RunnerRequest::ReadWorkspaceFiles {
+                session_id: caller.session_id,
+                thread: pick("thread"),
+                project: pick("project"),
+                workspace: pick("workspace"),
+                path,
+                query: pick("query"),
+                offset: number("offset")?,
+                limit: number("limit")?,
+            })
+            .await?;
+        match answer {
+            RunnerResponse::WorkspaceFiles { result } => Ok(json_response(StatusCode::OK, &result)),
             _ => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
                 "server_error",

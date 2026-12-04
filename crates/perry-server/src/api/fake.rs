@@ -101,6 +101,14 @@ pub enum Call {
         files: Vec<perry_protocol::runner::SearchFile>,
         limit: u32,
     },
+    ReadWorkspaceFiles {
+        workspace: WorkspaceId,
+        root: String,
+        path: String,
+        query: Option<String>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    },
     ForkSession {
         workspace: WorkspaceId,
         request: super::runner::ForkSession,
@@ -164,6 +172,8 @@ pub enum Call {
 #[derive(Default, Clone)]
 struct ThreadFilesScript {
     page: Option<Value>,
+    /// The result of `read_workspace_files` (WI-154).
+    files: Option<Value>,
     hits: Vec<perry_protocol::runner::ThreadFileHit>,
     incomplete: bool,
     error: Option<RunnerError>,
@@ -452,6 +462,12 @@ impl FakeRunner {
         let script = inner.thread_files.entry(workspace).or_default();
         script.hits = hits;
         script.incomplete = incomplete;
+    }
+
+    /// Set the result that `read_workspace_files` returns for a workspace. The default answer is
+    /// `not_found`. `fail_thread_files` and `delay_thread_files` apply to it too.
+    pub fn set_workspace_files(&self, workspace: WorkspaceId, result: Value) {
+        self.lock().thread_files.entry(workspace).or_default().files = Some(result);
     }
 
     /// Make all `read_thread_file` and `search_thread_files` calls of a workspace fail (for
@@ -990,6 +1006,41 @@ impl RunnerClient for FakeRunner {
             return Err(err);
         }
         Ok((script.hits, script.incomplete))
+    }
+
+    async fn read_workspace_files(
+        &self,
+        workspace: WorkspaceId,
+        root: String,
+        path: String,
+        query: Option<String>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<Value, RunnerError> {
+        self.record(Call::ReadWorkspaceFiles {
+            workspace,
+            root,
+            path,
+            query,
+            offset,
+            limit,
+        })?;
+        let script = self
+            .lock()
+            .thread_files
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(delay) = script.delay {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(err) = script.error {
+            return Err(err);
+        }
+        script.files.ok_or_else(|| RunnerError::Rejected {
+            code: "not_found".to_owned(),
+            message: "no such file or directory".to_owned(),
+        })
     }
 
     async fn fork_session(
