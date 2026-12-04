@@ -2213,3 +2213,901 @@ async fn a_dialog_never_shows_the_raw_text_of_an_invalid_key_file() {
     assert!(!text.contains(SECRET), "{text}");
     assert!(text.contains("not shown"), "{text}");
 }
+
+// ---- SSH keys (WI-168) ----
+
+/// The private key text of the first key of a level, as the database stores it. A test uses it
+/// to look for a leak.
+async fn private_key_of(h: &H, scope: SecretScope, owner: Option<&str>) -> String {
+    let rows = h.db.list_ssh_keys(scope, owner).await.unwrap();
+    let bytes = h.db.ssh_private_key(&rows[0]).await.unwrap().unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// A piece of the private key that is not in a public line: the body of the key.
+fn key_body(private: &str) -> String {
+    private
+        .lines()
+        .find(|l| l.len() > 20 && !l.starts_with("-----"))
+        .expect("a body line")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_workspace_key_is_generated_with_a_question_and_the_answer_has_the_public_key_only() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.ssh_keys.generate",
+            json!({"name": "deploy"}),
+            true,
+        )
+        .await;
+    let out = ok(r);
+    assert!(
+        text.contains("deploy") && text.contains("no passphrase"),
+        "{text}"
+    );
+    assert!(text.contains("workspace"), "{text}");
+    let public = out["key"]["public_key"].as_str().unwrap();
+    assert!(public.starts_with("ssh-ed25519 "), "{public}");
+    assert_eq!(out["key"]["has_passphrase"], false);
+    assert_eq!(out["key"]["scope"], "workspace");
+    // No private key anywhere.
+    let private = private_key_of(&h, SecretScope::Workspace, Some(&h.ws)).await;
+    assert!(private.contains("PRIVATE KEY"));
+    let body = key_body(&private);
+    let rows = h.records().await;
+    for seen in [out.to_string(), text.clone(), format!("{rows:?}")] {
+        assert!(
+            !seen.contains(&body) && !seen.contains("PRIVATE KEY"),
+            "{seen}"
+        );
+    }
+    assert_eq!(rows[0].target, "workspace:ssh_key:deploy");
+    // The list has public data only.
+    let list = ok(h.act(&s, "workspace.ssh_keys.list", json!({})).await);
+    assert_eq!(list["keys"][0]["name"], "deploy");
+    assert!(!list.to_string().contains(&body));
+    // A second key with the same name is refused before a question.
+    let r = h
+        .act(&s, "workspace.ssh_keys.generate", json!({"name": "deploy"}))
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert!(message(&r).contains("never replaces"), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_tool_call_cannot_import_a_key_or_give_a_passphrase() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    // No row for an import, at any level.
+    for action in [
+        "workspace.ssh_keys.import",
+        "instance.ssh_keys.import",
+        "user.ssh_keys.import",
+    ] {
+        let r = h
+            .act(&s, action, json!({"name": "k", "private_key": SECRET}))
+            .await;
+        assert_eq!(code(&r), "invalid_input", "{action}");
+        assert!(!message(&r).contains(SECRET));
+    }
+    // A passphrase or a private key is an unknown argument. The error does not show it.
+    for args in [
+        json!({"name": "k", "passphrase": SECRET}),
+        json!({"name": "k", "private_key": SECRET}),
+        json!({"name": "k", "extra": SECRET}),
+        json!({"name": 7}),
+    ] {
+        let r = h.act(&s, "workspace.ssh_keys.generate", args).await;
+        assert_eq!(code(&r), "invalid_input", "{r:?}");
+        assert!(!message(&r).contains(SECRET), "{r:?}");
+    }
+    // A bad name.
+    for name in ["", "-a", "a b", "a/b"] {
+        let r = h
+            .act(&s, "workspace.ssh_keys.generate", json!({"name": name}))
+            .await;
+        assert_eq!(code(&r), "invalid_input", "{name}");
+    }
+    assert!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_key_delete_asks_and_checks_the_key_again() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    let (r, _) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.ssh_keys.generate",
+            json!({"name": "a"}),
+            true,
+        )
+        .await;
+    ok(r);
+    let before = ok(h.act(&s, "workspace.ssh_keys.list", json!({})).await);
+    let fingerprint = before["keys"][0]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A denied delete changes nothing, and the dialog names the key and its fingerprint.
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.ssh_keys.delete",
+            json!({"name": "a"}),
+            false,
+        )
+        .await;
+    assert_eq!(code(&r), "denied");
+    assert!(
+        text.contains(&fingerprint) && text.contains("ssh-ed25519"),
+        "{text}"
+    );
+    assert_eq!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // A key that another key replaced during the wait gives a conflict.
+    let (r, _) = h
+        .confirm_with(
+            &h.owner,
+            &s,
+            "workspace.ssh_keys.delete",
+            json!({"name": "a"}),
+            true,
+            || async {
+                h.db.delete_ssh_key(SecretScope::Workspace, Some(&h.ws), "a")
+                    .await
+                    .unwrap();
+                let (st, v) = h
+                    .call(
+                        &h.owner,
+                        Method::POST,
+                        &format!("/workspaces/{}/ssh-keys/generate", h.ws),
+                        Some(json!({"name": "a"})),
+                    )
+                    .await;
+                assert_eq!(st, StatusCode::CREATED, "{v}");
+            },
+        )
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert_eq!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // A delete that is right works. A missing key is not found.
+    let (r, _) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.ssh_keys.delete",
+            json!({"name": "a"}),
+            true,
+        )
+        .await;
+    assert_eq!(ok(r)["deleted"], "a");
+    assert!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let r = h
+        .act(&s, "workspace.ssh_keys.delete", json!({"name": "a"}))
+        .await;
+    assert_eq!(code(&r), "not_found");
+}
+
+#[tokio::test]
+async fn an_editor_cannot_use_the_workspace_keys() {
+    let h = H::new().await;
+    let s = h.session(&h.ann, true).await;
+    for (action, args) in [
+        ("workspace.ssh_keys.list", json!({})),
+        ("workspace.ssh_keys.generate", json!({"name": "k"})),
+        ("workspace.ssh_keys.delete", json!({"name": "k"})),
+    ] {
+        let r = h.act(&s, action, args).await;
+        assert_eq!(code(&r), "forbidden", "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_user_key_works_in_a_private_session_of_that_user_only() {
+    let h = H::new().await;
+    // A shared session: the level is `no`, for a read and for a change.
+    let shared = h.shared(&h.ann).await;
+    for (action, args) in [
+        ("user.ssh_keys.list", json!({})),
+        ("user.ssh_keys.generate", json!({"name": "mine"})),
+        ("user.ssh_keys.delete", json!({"name": "mine"})),
+    ] {
+        let r = h.act(&shared, action, args).await;
+        assert_eq!(code(&r), "forbidden", "{action}");
+        assert!(message(&r).contains("shared session"), "{r:?}");
+    }
+    assert!(
+        h.db.list_ssh_keys(SecretScope::User, Some(&h.ann))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A private session: free, no question. The key belongs to the owner of the session.
+    let s = h.session(&h.ann, true).await;
+    let out = ok(h
+        .act(&s, "user.ssh_keys.generate", json!({"name": "mine"}))
+        .await);
+    assert_eq!(out["key"]["scope"], "user");
+    assert!(
+        out["key"]["public_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssh-ed25519 ")
+    );
+    let private = private_key_of(&h, SecretScope::User, Some(&h.ann)).await;
+    let body = key_body(&private);
+    assert!(!out.to_string().contains(&body));
+    assert!(
+        h.db.list_ssh_keys(SecretScope::User, Some(&h.owner))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let list = ok(h.act(&s, "user.ssh_keys.list", json!({})).await);
+    assert_eq!(list["keys"][0]["name"], "mine");
+    // Another user does not see this key.
+    let other = h.session(&h.owner, true).await;
+    let list = ok(h.act(&other, "user.ssh_keys.list", json!({})).await);
+    assert!(list["keys"].as_array().unwrap().is_empty());
+    let r = h
+        .act(&other, "user.ssh_keys.delete", json!({"name": "mine"}))
+        .await;
+    assert_eq!(code(&r), "not_found");
+    // The record has the name and no key.
+    let rows = h.records().await;
+    assert!(
+        rows.iter()
+            .any(|r| r.target == "user:ssh_key:mine" && r.level == "free")
+    );
+    assert!(!format!("{rows:?}").contains(&body));
+    // Delete.
+    ok(h.act(&s, "user.ssh_keys.delete", json!({"name": "mine"}))
+        .await);
+    assert!(
+        h.db.list_ssh_keys(SecretScope::User, Some(&h.ann))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The scope user has no other area.
+    let r = h.act(&s, "user.files.list", json!({})).await;
+    assert_eq!(code(&r), "invalid_input");
+    let r = h.act(&s, "user.dotfiles.list", json!({})).await;
+    assert_eq!(code(&r), "invalid_input");
+}
+
+#[tokio::test]
+async fn an_instance_key_needs_an_admin_in_a_private_session_and_a_question() {
+    let h = H::new().await;
+    let shared = h.session(&h.ann, false).await;
+    h.prompt(&shared, &h.admin).await;
+    for action in ["instance.ssh_keys.list", "instance.ssh_keys.generate"] {
+        let r = h.act(&shared, action, json!({"name": "k"})).await;
+        assert_eq!(code(&r), "forbidden", "{action}");
+    }
+    let s = h.session(&h.admin, true).await;
+    let (r, text) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.ssh_keys.generate",
+            json!({"name": "all"}),
+            true,
+        )
+        .await;
+    let out = ok(r);
+    assert!(text.contains("instance"), "{text}");
+    assert_eq!(out["key"]["scope"], "global");
+    let list = ok(h.act(&s, "instance.ssh_keys.list", json!({})).await);
+    assert_eq!(list["keys"][0]["name"], "all");
+    assert!(
+        h.db.list_ssh_keys(SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (r, _) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.ssh_keys.delete",
+            json!({"name": "all"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(
+        h.db.list_ssh_keys(SecretScope::Global, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A non-admin in a private session has no right.
+    let s = h.session(&h.owner, true).await;
+    let r = h.act(&s, "instance.ssh_keys.list", json!({})).await;
+    assert_eq!(code(&r), "forbidden");
+}
+
+// ---- dotfiles (WI-168) ----
+
+impl H {
+    async fn dotfile(&self, path: &str) -> Option<crate::db::DotfileRow> {
+        self.db.get_dotfile(Some(&self.ws), path).await.unwrap()
+    }
+
+    async fn put_dotfile(&self, path: &str, content: &str) {
+        self.db
+            .put_dotfile_if(
+                Some(&self.ws),
+                path,
+                Some(content),
+                &self.owner,
+                crate::db::Precondition::None,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_dotfile_write_shows_a_diff_and_the_list_has_no_content() {
+    let h = H::new().await;
+    h.put_dotfile(".bashrc", "alias a=b\nalias c=d\n").await;
+    let s = h.shared(&h.owner).await;
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".bashrc", "content": "alias a=b\nalias c=e\n"}),
+            true,
+        )
+        .await;
+    let out = ok(r);
+    assert!(
+        text.contains("Workspace dotfile: .bashrc (change)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- alias c=d") && text.contains("+ alias c=e"),
+        "{text}"
+    );
+    assert_eq!(out["path"], ".bashrc");
+    assert_eq!(
+        h.dotfile(".bashrc").await.unwrap().content.as_deref(),
+        Some("alias a=b\nalias c=e\n")
+    );
+    // A new file.
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".config/app/a.toml", "content": "x = 1\n"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(text.contains("(new file)"), "{text}");
+    // The list has paths and sizes, never a content.
+    let list = ok(h.act(&s, "workspace.dotfiles.list", json!({})).await);
+    assert_eq!(list["files"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("alias"), "{list}");
+    assert_eq!(list["effective"].as_array().unwrap().len(), 2);
+    let read = ok(h
+        .act(
+            &s,
+            "workspace.dotfiles.read",
+            json!({"path": ".config/app/a.toml"}),
+        )
+        .await);
+    assert_eq!(read["content"], "x = 1\n");
+    // The record has the path.
+    let rows = h.records().await;
+    assert_eq!(rows[0].target, "workspace:dotfile:.bashrc");
+    // A denied write changes nothing.
+    let (r, _) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".bashrc", "content": "none\n"}),
+            false,
+        )
+        .await;
+    assert_eq!(code(&r), "denied");
+    assert_eq!(
+        h.dotfile(".bashrc").await.unwrap().content.as_deref(),
+        Some("alias a=b\nalias c=e\n")
+    );
+}
+
+#[tokio::test]
+async fn a_private_session_writes_a_dotfile_without_a_question() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    ok(h.act(
+        &s,
+        "workspace.dotfiles.write",
+        json!({"path": ".gitconfig", "content": "[core]\n\teditor = vi\n"}),
+    )
+    .await);
+    assert!(h.dotfile(".gitconfig").await.is_some());
+    ok(h.act(
+        &s,
+        "workspace.dotfiles.delete",
+        json!({"path": ".gitconfig"}),
+    )
+    .await);
+    assert!(h.dotfile(".gitconfig").await.is_none());
+}
+
+#[tokio::test]
+async fn a_dotfile_that_changed_during_the_wait_gives_a_conflict() {
+    let h = H::new().await;
+    h.put_dotfile(".bashrc", "one\n").await;
+    let s = h.shared(&h.owner).await;
+    // Changed.
+    let (r, _) = h
+        .confirm_with(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".bashrc", "content": "two\n"}),
+            true,
+            || async { h.put_dotfile(".bashrc", "other\n").await },
+        )
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert_eq!(
+        h.dotfile(".bashrc").await.unwrap().content.as_deref(),
+        Some("other\n")
+    );
+    // Created during the wait.
+    let (r, _) = h
+        .confirm_with(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".zshrc", "content": "two\n"}),
+            true,
+            || async { h.put_dotfile(".zshrc", "other\n").await },
+        )
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert_eq!(
+        h.dotfile(".zshrc").await.unwrap().content.as_deref(),
+        Some("other\n")
+    );
+    // A delete of a file that changed.
+    let (r, _) = h
+        .confirm_with(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.delete",
+            json!({"path": ".bashrc"}),
+            true,
+            || async { h.put_dotfile(".bashrc", "third\n").await },
+        )
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert!(h.dotfile(".bashrc").await.is_some());
+    // A delete that is right works. A missing file is not found.
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.delete",
+            json!({"path": ".bashrc"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(text.contains("(delete)"), "{text}");
+    let r = h
+        .act(&s, "workspace.dotfiles.delete", json!({"path": ".bashrc"}))
+        .await;
+    assert_eq!(code(&r), "not_found");
+}
+
+#[tokio::test]
+async fn a_dotfile_path_is_checked_and_a_case_variant_is_refused() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    for path in [
+        "",
+        "../x",
+        "/abs",
+        ".config/gh/hosts.yml",
+        ".perry/x",
+        "a\\b",
+    ] {
+        let r = h
+            .act(
+                &s,
+                "workspace.dotfiles.write",
+                json!({"path": path, "content": "x"}),
+            )
+            .await;
+        assert_eq!(code(&r), "invalid_input", "{path}");
+    }
+    let r = h
+        .act(
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".a", "content": "x\0"}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    h.put_dotfile(".Bashrc", "x\n").await;
+    let r = h
+        .act(
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".bashrc", "content": "y\n"}),
+        )
+        .await;
+    assert_eq!(code(&r), "conflict");
+    assert!(message(&r).contains(".Bashrc"), "{r:?}");
+    // A delete by another case deletes the stored spelling.
+    ok(
+        h.act(&s, "workspace.dotfiles.delete", json!({"path": ".bashrc"}))
+            .await,
+    );
+    assert!(h.dotfile(".Bashrc").await.is_none());
+}
+
+#[tokio::test]
+async fn an_editor_cannot_use_dotfiles() {
+    let h = H::new().await;
+    h.put_dotfile(".bashrc", "x\n").await;
+    {
+        let s = h.session(&h.ann, true).await;
+        for (action, args) in [
+            ("workspace.dotfiles.list", json!({})),
+            ("workspace.dotfiles.read", json!({"path": ".bashrc"})),
+            (
+                "workspace.dotfiles.write",
+                json!({"path": ".bashrc", "content": "y\n"}),
+            ),
+            ("workspace.dotfiles.delete", json!({"path": ".bashrc"})),
+        ] {
+            let r = h.act(&s, action, args).await;
+            assert_eq!(code(&r), "forbidden", "{action}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_unset_entry_is_listed_read_and_removed() {
+    let h = H::new().await;
+    h.db.put_dotfile_if(
+        None,
+        ".bashrc",
+        Some("shared\n"),
+        &h.admin,
+        crate::db::Precondition::None,
+    )
+    .await
+    .unwrap();
+    h.db.put_dotfile_if(
+        Some(&h.ws),
+        ".bashrc",
+        None,
+        &h.owner,
+        crate::db::Precondition::None,
+    )
+    .await
+    .unwrap();
+    let s = h.shared(&h.owner).await;
+    let list = ok(h.act(&s, "workspace.dotfiles.list", json!({})).await);
+    assert_eq!(list["files"][0]["unset"], true);
+    assert_eq!(list["inherited"][0]["path"], ".bashrc");
+    assert!(list["effective"].as_array().unwrap().is_empty());
+    assert!(!list.to_string().contains("shared"), "{list}");
+    let read = ok(h
+        .act(&s, "workspace.dotfiles.read", json!({"path": ".bashrc"}))
+        .await);
+    assert_eq!(read["unset"], true);
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.delete",
+            json!({"path": ".bashrc"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(text.contains("shows again"), "{text}");
+    assert!(h.dotfile(".bashrc").await.is_none());
+}
+
+#[tokio::test]
+async fn the_content_of_a_file_that_can_hold_a_token_is_never_shown() {
+    let h = H::new().await;
+    let secret_line = format!("//registry.example.test/:_authToken={SECRET}\n");
+    let s = h.shared(&h.owner).await;
+    // A write of a token file: the dialog has sizes only.
+    for path in [
+        ".npmrc",
+        ".netrc",
+        "proj/.NPMRC",
+        ".git-credentials",
+        ".aws/credentials",
+    ] {
+        let (r, text) = h
+            .confirm(
+                &h.owner,
+                &s,
+                "workspace.dotfiles.write",
+                json!({"path": path, "content": secret_line}),
+                true,
+            )
+            .await;
+        let out = ok(r);
+        assert!(
+            !text.contains(SECRET) && !out.to_string().contains(SECRET),
+            "{path}: {text}"
+        );
+        assert!(text.contains("not shown"), "{path}: {text}");
+        // A change of the file: the old and the new content are both hidden.
+        let (r, text) = h
+            .confirm(
+                &h.owner,
+                &s,
+                "workspace.dotfiles.write",
+                json!({"path": path, "content": format!("{secret_line}more\n")}),
+                false,
+            )
+            .await;
+        assert_eq!(code(&r), "denied");
+        assert!(
+            !text.contains(SECRET) && text.contains("Old:"),
+            "{path}: {text}"
+        );
+        // A read has no content.
+        let read = ok(h
+            .act(&s, "workspace.dotfiles.read", json!({"path": path}))
+            .await);
+        assert_eq!(read["redacted"], true, "{path}");
+        assert!(
+            read.get("content").is_none() && !read.to_string().contains(SECRET),
+            "{read}"
+        );
+        // A delete dialog hides it too.
+        let (r, text) = h
+            .confirm(
+                &h.owner,
+                &s,
+                "workspace.dotfiles.delete",
+                json!({"path": path}),
+                true,
+            )
+            .await;
+        ok(r);
+        assert!(!text.contains(SECRET), "{path}: {text}");
+    }
+    // The list and the records have no content.
+    h.put_dotfile(".npmrc", &secret_line).await;
+    let list = ok(h.act(&s, "workspace.dotfiles.list", json!({})).await);
+    assert!(!list.to_string().contains(SECRET), "{list}");
+    let rows = h.records().await;
+    assert!(!format!("{rows:?}").contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_private_key_block_is_hidden_in_any_path_and_a_url_user_is_masked() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    let block = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{SECRET}\n-----END OPENSSH PRIVATE KEY-----\n"
+    );
+    for path in [".config/tool/notes", ".ssh/id_deploy", ".ssh/id_deploy.pem"] {
+        let (r, text) = h
+            .confirm(
+                &h.owner,
+                &s,
+                "workspace.dotfiles.write",
+                json!({"path": path, "content": block}),
+                true,
+            )
+            .await;
+        let out = ok(r);
+        assert!(
+            !text.contains(SECRET) && !out.to_string().contains(SECRET),
+            "{path}: {text}"
+        );
+        let read = ok(h
+            .act(&s, "workspace.dotfiles.read", json!({"path": path}))
+            .await);
+        assert_eq!(read["redacted"], true, "{path}");
+        assert!(!read.to_string().contains(SECRET), "{read}");
+    }
+    // `.ssh/config` is shown: it has no key.
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".ssh/config", "content": "Host a\n  User git\n"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(text.contains("User git"), "{text}");
+    // A URL with a user part is masked in the dialog and in a read.
+    let url_text = format!("[url \"https://user:{SECRET}@git.example.test/\"]\n\tinsteadOf = a:\n");
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".gitconfig", "content": url_text}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(
+        !text.contains(SECRET) && text.contains("<redacted>@git.example.test"),
+        "{text}"
+    );
+    let read = ok(h
+        .act(&s, "workspace.dotfiles.read", json!({"path": ".gitconfig"}))
+        .await);
+    assert_eq!(read["redacted"], true);
+    assert!(!read.to_string().contains(SECRET), "{read}");
+    // A write of the masked text is refused, so a hidden value is not lost.
+    let r = h
+        .act(
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".gitconfig", "content": read["content"]}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    assert!(!message(&r).contains(SECRET));
+    let rows = h.records().await;
+    assert!(!format!("{rows:?}").contains(SECRET));
+}
+
+#[tokio::test]
+async fn an_error_about_a_dotfile_does_not_show_the_content() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    for args in [
+        json!({"path": ".npmrc", "content": SECRET, "extra": SECRET}),
+        json!({"path": ".npmrc", "content": 5}),
+        json!({"path": ".npmrc", "content": format!("{SECRET}\0")}),
+        json!({"path": ".npmrc", "unset": true, "content": SECRET}),
+    ] {
+        let r = h.act(&s, "workspace.dotfiles.write", args).await;
+        assert_eq!(code(&r), "invalid_input", "{r:?}");
+        assert!(!message(&r).contains(SECRET), "{r:?}");
+    }
+    assert!(h.dotfile(".npmrc").await.is_none());
+}
+
+#[tokio::test]
+async fn instance_dotfiles_need_an_admin_in_a_private_session() {
+    let h = H::new().await;
+    let shared = h.session(&h.ann, false).await;
+    h.prompt(&shared, &h.admin).await;
+    for (action, args) in [
+        ("instance.dotfiles.list", json!({})),
+        ("instance.dotfiles.read", json!({"path": ".a"})),
+        (
+            "instance.dotfiles.write",
+            json!({"path": ".a", "content": "x"}),
+        ),
+    ] {
+        let r = h.act(&shared, action, args).await;
+        assert_eq!(code(&r), "forbidden", "{action}");
+    }
+    let s = h.session(&h.admin, true).await;
+    let (r, text) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.dotfiles.write",
+            json!({"path": ".gitconfig", "content": "[core]\n\teditor = vi\n"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(
+        text.contains("Instance dotfile: .gitconfig (new file)"),
+        "{text}"
+    );
+    assert!(
+        h.db.get_dotfile(None, ".gitconfig")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        h.dotfile(".gitconfig").await.is_none(),
+        "not the workspace level"
+    );
+    let list = ok(h.act(&s, "instance.dotfiles.list", json!({})).await);
+    assert_eq!(list["files"][0]["path"], ".gitconfig");
+    let read = ok(h
+        .act(&s, "instance.dotfiles.read", json!({"path": ".gitconfig"}))
+        .await);
+    assert!(read["content"].as_str().unwrap().contains("editor"));
+    let (r, _) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.dotfiles.delete",
+            json!({"path": ".gitconfig"}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(
+        h.db.get_dotfile(None, ".gitconfig")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A non-admin in a private session has no right.
+    let s = h.session(&h.owner, true).await;
+    let r = h.act(&s, "instance.dotfiles.list", json!({})).await;
+    assert_eq!(code(&r), "forbidden");
+}
+
+#[test]
+fn the_masking_helpers_find_the_user_part_of_a_url() {
+    let (out, masked) = super::mask_url_credentials("a https://u:p@h.test/x b ssh://git@h.test/y");
+    assert!(masked);
+    assert_eq!(
+        out,
+        "a https://<redacted>@h.test/x b ssh://<redacted>@h.test/y"
+    );
+    let (out, masked) = super::mask_url_credentials("https://h.test/a@b git@h.test:r");
+    assert!(!masked);
+    assert_eq!(out, "https://h.test/a@b git@h.test:r");
+    assert!(super::secret_dotfile_path(".NpmRC"));
+    assert!(super::secret_dotfile_path("a/b/.netrc"));
+    assert!(super::secret_dotfile_path(".ssh/id_ed25519"));
+    assert!(!super::secret_dotfile_path(".ssh/config"));
+    assert!(!super::secret_dotfile_path(".ssh/id_ed25519.pub"));
+    assert!(!super::secret_dotfile_path(".bashrc"));
+}
