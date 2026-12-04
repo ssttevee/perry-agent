@@ -3175,9 +3175,12 @@ fn workspace_link_runner_messages() {
     check(
         RunnerRequest::MessageSession {
             session_id: SESSION.parse().unwrap(),
-            target_session_id: WS2.parse().unwrap(),
+            target_session_id: Some(WS2.parse().unwrap()),
             text: "hi".into(),
             mode: MessageMode::Steer,
+            project: None,
+            workspace: None,
+            title: None,
         },
         json!({"type": "message_session", "session_id": SESSION, "target_session_id": WS2,
             "text": "hi", "mode": "steer"}),
@@ -3193,6 +3196,27 @@ fn workspace_link_runner_messages() {
             ..
         }
     ));
+    // WI-155: a start has a project and no target session.
+    check(
+        RunnerRequest::MessageSession {
+            session_id: SESSION.parse().unwrap(),
+            target_session_id: None,
+            text: "hi".into(),
+            mode: MessageMode::Auto,
+            project: Some("ui".into()),
+            workspace: Some("fabrum".into()),
+            title: Some("Fix".into()),
+        },
+        json!({"type": "message_session", "session_id": SESSION, "text": "hi", "mode": "auto",
+            "project": "ui", "workspace": "fabrum", "title": "Fix"}),
+    );
+    check(
+        RunnerResponse::MessageDelivered {
+            status: "idle".into(),
+            session: Some(WS2.parse().unwrap()),
+        },
+        json!({"type": "message_delivered", "status": "idle", "session": WS2}),
+    );
     check(
         RunnerResponse::LinkedSessions {
             workspaces: vec![LinkedWorkspaceSessions {
@@ -3216,6 +3240,7 @@ fn workspace_link_runner_messages() {
     check(
         RunnerResponse::MessageDelivered {
             status: "stopped".into(),
+            session: None,
         },
         json!({"type": "message_delivered", "status": "stopped"}),
     );

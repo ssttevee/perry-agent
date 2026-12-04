@@ -284,17 +284,25 @@ impl RunnerRequestHandler for AppState {
                 target_session_id,
                 text,
                 mode,
-            } => match super::workspace_links::message_session(
+                project,
+                workspace: target_workspace,
+                title,
+            } => match super::workspace_links::message_or_start(
                 self,
                 workspace,
                 session_id,
                 target_session_id,
                 text,
                 mode,
+                super::workspace_links::StartParams {
+                    project,
+                    workspace: target_workspace,
+                    title,
+                },
             )
             .await
             {
-                Ok(status) => RunnerResponse::MessageDelivered { status },
+                Ok((status, session)) => RunnerResponse::MessageDelivered { status, session },
                 Err(err) => super::workspace_links::error_response(err),
             },
             RunnerRequest::StartUpdate { session_id, tag } => {
