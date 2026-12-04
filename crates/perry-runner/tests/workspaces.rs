@@ -231,6 +231,7 @@ async fn a_message_names_the_sender_by_the_token_and_the_body_cannot_name_one() 
     let target = SessionId::new();
     *fx.answer.lock().unwrap() = Some(RunnerResponse::MessageDelivered {
         status: "running".into(),
+        session: None,
     });
     let (status, body) = http(
         &c,
@@ -265,15 +266,83 @@ async fn a_message_names_the_sender_by_the_token_and_the_body_cannot_name_one() 
         asked[0],
         RunnerRequest::MessageSession {
             session_id: me,
-            target_session_id: target,
+            target_session_id: Some(target),
             text: "please fix".into(),
             mode: perry_protocol::runner::MessageMode::Steer,
+            project: None,
+            workspace: None,
+            title: None,
         }
     );
     assert!(matches!(
         &asked[1],
         RunnerRequest::MessageSession { mode, .. } if *mode == perry_protocol::runner::MessageMode::Auto
     ));
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_message_with_a_project_starts_a_session() {
+    let fx = Fixture::new().await;
+    let (me, c) = fx.start().await;
+    let new_session = SessionId::new();
+    *fx.answer.lock().unwrap() = Some(RunnerResponse::MessageDelivered {
+        status: "idle".into(),
+        session: Some(new_session),
+    });
+    let (status, body) = http(
+        &c,
+        "POST",
+        "/workspaces/message",
+        Some(json!({"project": "ui", "workspace": "fabrum", "title": "Fix", "text": "please fix"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"delivered": true, "status": "idle", "session": new_session})
+    );
+    // A project and a session together, an empty project and a missing target are refused.
+    for bad in [
+        json!({"project": "ui", "session": SessionId::new(), "text": "x"}),
+        json!({"title": "t", "session": SessionId::new(), "text": "x"}),
+        json!({"project": " ", "text": "x"}),
+    ] {
+        let (status, body) = http(&c, "POST", "/workspaces/message", Some(bad)).await;
+        assert_eq!(status, 400, "{body}");
+    }
+    // An old server answers a start like a message, without a session. That is an error.
+    *fx.answer.lock().unwrap() = Some(RunnerResponse::MessageDelivered {
+        status: "idle".into(),
+        session: None,
+    });
+    let (status, body) = http(
+        &c,
+        "POST",
+        "/workspaces/message",
+        Some(json!({"project": "ui", "text": "x"})),
+    )
+    .await;
+    assert_eq!(status, 501, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Update the server")
+    );
+    let asked = fx.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked[0],
+        RunnerRequest::MessageSession {
+            session_id: me,
+            target_session_id: None,
+            text: "please fix".into(),
+            mode: perry_protocol::runner::MessageMode::Auto,
+            project: Some("ui".into()),
+            workspace: Some("fabrum".into()),
+            title: Some("Fix".into()),
+        }
+    );
     fx.finish().await;
 }
 
@@ -304,6 +373,7 @@ async fn errors_of_the_server_keep_their_reason_and_a_wrong_response_fails_close
     assert_eq!(status, 502);
     *fx.answer.lock().unwrap() = Some(RunnerResponse::MessageDelivered {
         status: "idle".into(),
+        session: None,
     });
     let (status, _) = http(&c, "GET", "/workspaces/linked-sessions", None).await;
     assert_eq!(status, 502);

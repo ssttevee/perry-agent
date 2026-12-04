@@ -938,12 +938,24 @@ pub enum RunnerRequest {
     /// Send a message from `session_id` to `target_session_id` in a linked workspace (WI-143,
     /// design-v9 section 5). Response: `message_delivered`, or `error` with the code
     /// `not_found`, `invalid_input`, `forbidden`, `conflict` or `rate_limited`.
+    ///
+    /// WI-155 (design-v9 section 12.2): without `target_session_id`, the request starts a new
+    /// top-level session in `project` and sends `text` as its first prompt. `project` is an id,
+    /// or a name with `workspace`. `title` is the title of the new session. An older server
+    /// cannot decode a request without `target_session_id`.
     MessageSession {
         session_id: SessionId,
-        target_session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_session_id: Option<SessionId>,
         text: String,
         #[serde(default)]
         mode: MessageMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// Start a self-update of the Perry stack for `session_id` (WI-114, design v8 section 7).
     /// The session must belong to an instance admin. Response: `update_started`, or `error`
@@ -1018,8 +1030,12 @@ pub enum RunnerResponse {
     },
     /// The answer to `message_session`: pi has the message. `status` is the status of the target
     /// before the message.
+    ///
+    /// `session` is the new session of a start (WI-155). It is absent for a normal message.
     MessageDelivered {
         status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
     },
     /// The answer to `start_update`: the id of the update.
     UpdateStarted {

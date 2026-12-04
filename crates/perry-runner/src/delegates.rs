@@ -835,20 +835,64 @@ impl Delegates {
 
     /// `POST /workspaces/message {session, text, mode?}`: a message to a session of a linked
     /// workspace (WI-143). The sender is the session of the token. The body cannot name it.
+    ///
+    /// With `project` and no `session`, the message starts a new session (WI-155).
     async fn message_session(&self, caller: TokenInfo, body: WorkspaceMessageBody) -> HttpResult {
+        let starts = body.session.is_none();
+        if starts && body.project.as_deref().is_none_or(|p| p.trim().is_empty()) {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "give a session, or a project to start a new session".into(),
+            ));
+        }
+        if !starts && (body.project.is_some() || body.workspace.is_some() || body.title.is_some()) {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "give a session, or a project to start a new session, not both".into(),
+            ));
+        }
         let answer = self
             .ask_server(RunnerRequest::MessageSession {
                 session_id: caller.session_id,
                 target_session_id: body.session,
                 text: body.text,
                 mode: body.mode.unwrap_or_default(),
+                project: body.project,
+                workspace: body.workspace,
+                title: body.title,
             })
-            .await?;
+            .await
+            .map_err(|HttpError(status, code, message)| {
+                // An older server cannot decode a start, so it does not answer.
+                if starts && status == StatusCode::SERVICE_UNAVAILABLE {
+                    HttpError(
+                        status,
+                        code,
+                        format!(
+                            "{message}. If the server is older than the update of WI-155, it cannot start a session. Update the server."
+                        ),
+                    )
+                } else {
+                    HttpError(status, code, message)
+                }
+            })?;
         match answer {
-            RunnerResponse::MessageDelivered { status } => Ok(json_response(
-                StatusCode::OK,
-                &json!({"delivered": true, "status": status}),
-            )),
+            RunnerResponse::MessageDelivered { status, session } => {
+                if starts && session.is_none() {
+                    return Err(HttpError(
+                        StatusCode::NOT_IMPLEMENTED,
+                        "unsupported",
+                        "the server did not start a session. Update the server (WI-155).".into(),
+                    ));
+                }
+                let mut out = json!({"delivered": true, "status": status});
+                if let Some(session) = session {
+                    out["session"] = json!(session);
+                }
+                Ok(json_response(StatusCode::OK, &out))
+            }
             _ => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
                 "server_error",
@@ -1349,10 +1393,17 @@ async fn wait_final(rx: &mut watch::Receiver<Snapshot>, limit: Duration) -> Snap
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkspaceMessageBody {
-    session: SessionId,
+    #[serde(default)]
+    session: Option<SessionId>,
     text: String,
     #[serde(default)]
     mode: Option<perry_protocol::runner::MessageMode>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]

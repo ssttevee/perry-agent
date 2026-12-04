@@ -1,10 +1,10 @@
 # WI-155: message_session starts a new session in a linked workspace
 
-- Status: todo
+- Status: review
 - Wave: 50
 - Depends on: 143
 - Path: `crates/perry-server` (the workspace message code and the session creation), `crates/perry-protocol` (the runner request fields), `crates/perry-runner` (the loopback route), `docker/runner/pi/perry/workspaces.ts` (parameters and tool text), `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/linked-new-session`
 
 ## Goal
 
@@ -24,5 +24,12 @@ Implement section 12.2 of `docs/design-v9.md`: `message_session` with `project` 
 - Live: a session in Perry Dev starts a session in the Fabrum workspace, and that session answers.
 
 ## Log
+
+- Plan: Codex (gpt-6.1-terra, high) made the plan. I followed it, with two changes: the record of a start has an empty target until the session exists (no refactor of the id creation), and the start reuses `create_session_core` and `deliver` as they are.
+- Done: protocol fields (`runner.rs`), migration `0155`, the reservation with the start limit (`db/workspace_links.rs`), `message_or_start` and `start_session` (`api/workspace_links.rs`), the runner route, the extension parameters and tool text, `docs/design.md`, and `docs/design-v9.md` section 12.3 (decisions).
+- Tests: wire tests, runner loopback tests, 9 new server tests (linked and own workspace, id, name, slug, ambiguous name, no link, archived workspace and project, user without the right, limit of 5 and the message limit, title, sender note, prompt user, record target, message to the new session, failed creation, failed first prompt, bad parameters), node tests.
+- Review: Codex (gpt-6.1-terra, high) found 3 points. (1) The project id check gave 403 for an existing project and 404 for an unknown one: fixed, both give 404 now, with a test. (2) A race during the creation could leave a session without a right: the server now checks the project, the right, the link and the workspaces again before the first prompt, and the session gets no prompt then. I did not write a test for the timing, because the fake runner has no hook to change the state during the creation. (3) A failed record of the target was only logged: it is now an error with the session id.
+- Not done: the live test (a session in Perry Dev starts a session in the Fabrum workspace). The orchestrator runs it. The Linux and Windows checks are for the orchestrator.
+- Decisions: see `docs/design-v9.md` section 12.3.
 
 ## Follow-ups

@@ -334,8 +334,48 @@ pub(crate) fn user_label(user: &db::User) -> String {
         .unwrap_or_else(|| user.id.clone())
 }
 
+fn start_limit_error() -> ApiErr {
+    rate_limited("this session started too many new sessions in 1 hour (the limit is 5)")
+}
+
 fn rate_limited(message: &str) -> ApiErr {
     ApiErr::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
+}
+
+/// The parameters of `RunnerRequest::MessageSession` that start a new session (WI-155).
+pub(crate) struct StartParams {
+    pub project: Option<String>,
+    pub workspace: Option<String>,
+    pub title: Option<String>,
+}
+
+/// `RunnerRequest::MessageSession`. Returns the status of the target before the message, and the
+/// new session for a start (WI-155).
+pub(crate) async fn message_or_start(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+    target_session_id: Option<SessionId>,
+    text: String,
+    mode: MessageMode,
+    start: StartParams,
+) -> ApiResult<(String, Option<SessionId>)> {
+    match target_session_id {
+        Some(target) => {
+            if start.project.is_some() || start.workspace.is_some() || start.title.is_some() {
+                return Err(ApiErr::bad_request(
+                    "give a session, or a project to start a new session, not both",
+                ));
+            }
+            let status =
+                message_session(st, runner_workspace, session_id, target, text, mode).await?;
+            Ok((status, None))
+        }
+        None => {
+            let (status, id) = start_session(st, runner_workspace, session_id, text, start).await?;
+            Ok((status, Some(id)))
+        }
+    }
 }
 
 /// `RunnerRequest::MessageSession`. Returns the status of the target before the message.
@@ -425,6 +465,9 @@ pub(crate) async fn message_session(
                 "the link carried too many messages in 10 minutes (the limit is 60)",
             ));
         }
+        MessageReservation::StartLimit => {
+            return Err(start_limit_error());
+        }
     };
     let content = message_content(
         sender.title.as_deref(),
@@ -448,7 +491,7 @@ pub(crate) async fn message_session(
         st,
         &target,
         &from_ws.id,
-        &link,
+        Some(&link),
         &user.id,
         (content, details),
         mode,
@@ -472,7 +515,7 @@ async fn deliver(
     st: &AppState,
     target: &db::Session,
     sender_workspace_id: &str,
-    link: &WorkspaceLinkRow,
+    link: Option<&WorkspaceLinkRow>,
     user_id: &str,
     (content, details): (String, WorkspaceMessageDetails),
     mode: MessageMode,
@@ -505,7 +548,9 @@ async fn deliver(
     if workspace.archived_at.is_some() || sender_workspace.archived_at.is_some() {
         return Err(ApiErr::conflict("a workspace is archived"));
     }
-    if st.db.get_workspace_link(&link.id).await?.is_none() {
+    if let Some(link) = link
+        && st.db.get_workspace_link(&link.id).await?.is_none()
+    {
         return Err(ApiErr::forbidden("the workspaces are not linked"));
     }
     let running = matches!(
@@ -560,4 +605,276 @@ pub(crate) fn error_response(err: ApiErr) -> RunnerResponse {
 /// The command text of the prompt of a workspace message.
 pub(crate) fn command_text(delivery_id: &str) -> String {
     format!("/{WORKSPACE_MESSAGE_COMMAND} {delivery_id}")
+}
+
+// ---- new sessions (WI-155, design-v9 section 12.2) ----
+
+fn project_not_found(project: &str) -> ApiErr {
+    ApiErr::not_found(&format!(
+        "project \"{}\" in this workspace or in a linked workspace",
+        clean(project)
+    ))
+}
+
+/// Find the project of a start. `project` is an id, or a name or slug. `workspace` limits the
+/// search to one workspace (its id, slug or name). Only the own workspace and the linked
+/// workspaces can be the target. A name that matches more than one project gives a conflict.
+async fn resolve_project(
+    st: &AppState,
+    own: &db::Workspace,
+    project: &str,
+    workspace: Option<&str>,
+) -> ApiResult<(db::Project, db::Workspace, Option<WorkspaceLinkRow>)> {
+    let project = project.trim();
+    let workspace = workspace.map(str::trim).filter(|w| !w.is_empty());
+    // The workspaces that the sender can reach, each with its link (`None` for the own one).
+    let mut reachable: Vec<(db::Workspace, Option<WorkspaceLinkRow>)> = vec![(own.clone(), None)];
+    for link in st.db.list_workspace_links(&own.id).await? {
+        let Some(other_id) = link.other(&own.id) else {
+            continue;
+        };
+        if let Some(other) = st.db.get_workspace(other_id).await? {
+            reachable.push((other, Some(link)));
+        }
+    }
+    if let Some(filter) = workspace {
+        reachable.retain(|(ws, _)| matches_filter(ws, filter));
+        if reachable.is_empty() {
+            return Err(ApiErr::not_found(&format!(
+                "linked workspace \"{}\"",
+                clean(filter)
+            )));
+        }
+    }
+    // An id first. A project outside the reachable workspaces gives the same answer as an
+    // unknown id, so a caller cannot test ids of other workspaces.
+    if let Some(found) = st.db.get_project(project).await? {
+        if let Some((ws, link)) = reachable
+            .into_iter()
+            .find(|(ws, _)| ws.id == found.workspace_id)
+        {
+            return Ok((found, ws, link));
+        }
+        return Err(project_not_found(project));
+    }
+    let mut matches = Vec::new();
+    for (ws, link) in reachable {
+        for found in st.db.list_projects(&ws.id, false).await? {
+            if found.name.eq_ignore_ascii_case(project) || found.slug.eq_ignore_ascii_case(project)
+            {
+                matches.push((found, ws.clone(), link.clone()));
+            }
+        }
+    }
+    match matches.len() {
+        0 => Err(project_not_found(project)),
+        1 => Ok(matches.remove(0)),
+        _ => Err(ApiErr::conflict(format!(
+            "more than one project is called \"{}\"; give the project id, or the workspace",
+            clean(project)
+        ))),
+    }
+}
+
+/// Start a new top-level session with `text` as its first prompt. It uses the same code as the
+/// app: [`super::sessions::create_session_core`] (a new worktree, the branch rules of the
+/// project and the model of the workspace) and the delivery of a workspace message.
+async fn start_session(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+    text: String,
+    start: StartParams,
+) -> ApiResult<(String, SessionId)> {
+    if text.trim().is_empty() {
+        return Err(ApiErr::bad_request("text must not be empty"));
+    }
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err(ApiErr::bad_request("text is too long"));
+    }
+    let project_ref = start
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| ApiErr::bad_request("give a session, or a project to start a session"))?;
+    // 1. The sender, the project and the workspaces.
+    let sender = sender_of(st, runner_workspace, session_id).await?;
+    let from_ws = st
+        .db
+        .get_workspace(&sender.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if from_ws.archived_at.is_some() {
+        return Err(ApiErr::conflict("a workspace is archived"));
+    }
+    // 2. The link (resolve_project only finds the own and the linked workspaces).
+    let (project, to_ws, link) =
+        resolve_project(st, &from_ws, project_ref, start.workspace.as_deref()).await?;
+    if to_ws.archived_at.is_some() {
+        return Err(ApiErr::conflict("a workspace is archived"));
+    }
+    if project.archived_at.is_some() {
+        return Err(ApiErr::conflict("the project is archived"));
+    }
+    // 3. The user.
+    let user = acting_user(st, &sender).await?;
+    if !st
+        .db
+        .can(&user.id, Action::UseSessions, Some(&to_ws.id))
+        .await?
+    {
+        return Err(ApiErr::forbidden(format!(
+            "user {} cannot use sessions in workspace {}",
+            user_label(&user),
+            to_ws.name
+        )));
+    }
+    // 4. The rate limits. The record comes before the new session, and it is the count.
+    let reservation = match st
+        .db
+        .reserve_workspace_start(link.as_ref().map(|l| l.id.as_str()), &sender.id, &user.id)
+        .await
+    {
+        Ok(r) => r,
+        Err(db::DbError::Conflict(_)) => {
+            return Err(ApiErr::forbidden("the workspaces are not linked"));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let reserved = match reservation {
+        MessageReservation::Reserved(id) => id,
+        MessageReservation::SessionLimit => {
+            return Err(rate_limited(
+                "this session sent too many messages in 10 minutes (the limit is 20)",
+            ));
+        }
+        MessageReservation::LinkLimit => {
+            return Err(rate_limited(
+                "the link carried too many messages in 10 minutes (the limit is 60)",
+            ));
+        }
+        MessageReservation::StartLimit => return Err(start_limit_error()),
+    };
+    let release = |st: &AppState, id: String| {
+        let db = st.db.clone();
+        async move {
+            if let Err(db_err) = db.release_workspace_message(&id).await {
+                tracing::warn!(%db_err, "cannot release the record of a workspace start");
+            }
+        }
+    };
+    // The new session, as the app makes it. The title is the one of the asking model, else the
+    // normal rules apply (the first prompt gives the title).
+    let title = start.title.as_deref().map(clean).filter(|t| !t.is_empty());
+    let created = super::sessions::create_session_core(
+        st,
+        super::sessions::NewSessionParams {
+            project: &project,
+            mode: p::SessionMode::Worktree,
+            base_branch: None,
+            title,
+            model: None,
+            trigger: SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: user.id.clone(),
+            client_request_id: None,
+        },
+    )
+    .await;
+    let session = match created {
+        Ok(session) => session,
+        Err(err) => {
+            release(st, reserved).await;
+            return Err(err);
+        }
+    };
+    let content = message_content(
+        sender.title.as_deref(),
+        &sender.id,
+        &from_ws.name,
+        &user_label(&user),
+        &text,
+    );
+    let details = WorkspaceMessageDetails {
+        from_workspace_id: mapping::id(&from_ws.id)?,
+        from_workspace_name: from_ws.name.clone(),
+        from_session_id: mapping::id(&sender.id)?,
+        from_title: sender
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled".to_owned()),
+        sent_by: Some(serde_json::json!({"id": user.id, "name": user_label(&user)})),
+    };
+    let delivered = async {
+        // The record names the new session. A start without a target in the record is not done.
+        st.db
+            .set_workspace_message_target(&reserved, &session.id)
+            .await?;
+        // The creation takes time. Check again that the user can still start here: the project,
+        // the right and (in `deliver`) the link and the workspaces.
+        let current = st
+            .db
+            .get_project(&project.id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("project"))?;
+        if current.archived_at.is_some() {
+            return Err(ApiErr::conflict("the project is archived"));
+        }
+        if !st
+            .db
+            .can(&user.id, Action::UseSessions, Some(&to_ws.id))
+            .await?
+        {
+            return Err(ApiErr::forbidden(format!(
+                "user {} cannot use sessions in workspace {}",
+                user_label(&user),
+                to_ws.name
+            )));
+        }
+        deliver(
+            st,
+            &session,
+            &from_ws.id,
+            link.as_ref(),
+            &user.id,
+            (content, details),
+            MessageMode::Auto,
+        )
+        .await
+    }
+    .await;
+    let session_id = mapping::id::<SessionId>(&session.id)?;
+    match delivered {
+        Ok(status) => {
+            st.publish_session_updated(&session).await;
+            Ok((status, session_id))
+        }
+        Err(err) => {
+            // The session exists. Keep it, and keep the record (it counts), so that a retry does
+            // not make a second session. As the app does for a first prompt that failed, mark
+            // the session, so that a person can open it and send the prompt again.
+            tracing::warn!(session = %session.id, code = err.code, "first prompt of a start failed");
+            if let Err(e) = st
+                .db
+                .set_create_error(&session.id, Some(&err.message))
+                .await
+            {
+                tracing::error!(%e, session = %session.id, "cannot keep the create error");
+            }
+            st.set_status(&session, SessionStatus::Error).await;
+            if let Ok(Some(current)) = st.db.get_session(&session.id).await {
+                st.publish_session_updated(&current).await;
+            }
+            Err(ApiErr::new(
+                err.status,
+                err.code,
+                format!(
+                    "the session {} was made, but its first prompt failed: {}",
+                    session.id, err.message
+                ),
+            ))
+        }
+    }
 }

@@ -18,6 +18,11 @@ pub const MAX_MESSAGES_PER_SESSION: i64 = 20;
 /// The most messages over one link in the window.
 pub const MAX_MESSAGES_PER_LINK: i64 = 60;
 
+/// The window of the limit of new sessions (WI-155).
+pub const START_WINDOW_MINUTES: i64 = 60;
+/// The most new sessions that one sender session can start in the window.
+pub const MAX_STARTS_PER_SESSION: i64 = 5;
+
 /// One row of `workspace_links`. `workspace_a < workspace_b`.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct WorkspaceLinkRow {
@@ -50,6 +55,8 @@ pub enum MessageReservation {
     SessionLimit,
     /// The link carried too many messages in the window.
     LinkLimit,
+    /// The sender session started too many new sessions in the window (WI-155).
+    StartLimit,
 }
 
 /// A session of a workspace for the list of linked sessions, with its project name.
@@ -193,6 +200,38 @@ impl Db {
         to_session_id: &str,
         sent_by: &str,
     ) -> Result<MessageReservation> {
+        self.reserve_workspace_entry(
+            Some(link_id),
+            from_session_id,
+            to_session_id,
+            sent_by,
+            false,
+        )
+        .await
+    }
+
+    /// Like [`Db::reserve_workspace_message`], for a start of a new session (WI-155). It also
+    /// checks the limit of starts. `link_id` is `None` for a start in the own workspace: no link
+    /// limit applies then. The target session does not exist yet, so the caller sets it later
+    /// with [`Db::set_workspace_message_target`].
+    pub async fn reserve_workspace_start(
+        &self,
+        link_id: Option<&str>,
+        from_session_id: &str,
+        sent_by: &str,
+    ) -> Result<MessageReservation> {
+        self.reserve_workspace_entry(link_id, from_session_id, "", sent_by, true)
+            .await
+    }
+
+    async fn reserve_workspace_entry(
+        &self,
+        link_id: Option<&str>,
+        from_session_id: &str,
+        to_session_id: &str,
+        sent_by: &str,
+        is_start: bool,
+    ) -> Result<MessageReservation> {
         let since = format_time(Utc::now() - Duration::minutes(MESSAGE_WINDOW_MINUTES));
         // An immediate transaction takes the write lock at once, so two sends cannot both read
         // the counts and then fail to upgrade (`SQLITE_BUSY`).
@@ -207,22 +246,38 @@ impl Db {
         if by_session >= MAX_MESSAGES_PER_SESSION {
             return Ok(MessageReservation::SessionLimit);
         }
-        let by_link: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM workspace_messages WHERE link_id = ? AND created_at > ?",
-        )
-        .bind(link_id)
-        .bind(&since)
-        .fetch_one(&mut *tx)
-        .await?;
-        if by_link >= MAX_MESSAGES_PER_LINK {
-            return Ok(MessageReservation::LinkLimit);
+        if let Some(link_id) = link_id {
+            let by_link: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM workspace_messages WHERE link_id = ? AND created_at > ?",
+            )
+            .bind(link_id)
+            .bind(&since)
+            .fetch_one(&mut *tx)
+            .await?;
+            if by_link >= MAX_MESSAGES_PER_LINK {
+                return Ok(MessageReservation::LinkLimit);
+            }
+        }
+        if is_start {
+            let starts_since = format_time(Utc::now() - Duration::minutes(START_WINDOW_MINUTES));
+            let starts: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM workspace_messages
+                 WHERE from_session_id = ? AND is_session_start = 1 AND created_at > ?",
+            )
+            .bind(from_session_id)
+            .bind(&starts_since)
+            .fetch_one(&mut *tx)
+            .await?;
+            if starts >= MAX_STARTS_PER_SESSION {
+                return Ok(MessageReservation::StartLimit);
+            }
         }
         let id = new_id();
         // The link must still exist: a removed link cannot admit a message.
         sqlx::query(
             "INSERT INTO workspace_messages
-                 (id, link_id, from_session_id, to_session_id, sent_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+                 (id, link_id, from_session_id, to_session_id, sent_by, created_at, is_session_start)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(link_id)
@@ -230,10 +285,21 @@ impl Db {
         .bind(to_session_id)
         .bind(sent_by)
         .bind(now())
+        .bind(i64::from(is_start))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(MessageReservation::Reserved(id))
+    }
+
+    /// Set the new session of the record of a start (WI-155).
+    pub async fn set_workspace_message_target(&self, id: &str, to_session_id: &str) -> Result<()> {
+        sqlx::query("UPDATE workspace_messages SET to_session_id = ? WHERE id = ?")
+            .bind(to_session_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Remove the record of a message that pi refused, so that it does not count.
@@ -243,6 +309,18 @@ impl Db {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// The target sessions of the recorded messages of a sender session, oldest first (for tests
+    /// and audit views).
+    pub async fn workspace_message_targets(&self, from_session_id: &str) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT to_session_id FROM workspace_messages WHERE from_session_id = ?
+             ORDER BY created_at, id",
+        )
+        .bind(from_session_id)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// The number of recorded messages of a sender session (for tests and audit views).

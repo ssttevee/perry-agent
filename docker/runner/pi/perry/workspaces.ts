@@ -4,7 +4,8 @@
 // of the linked workspaces and send a message to one of them:
 //
 // - Tool `list_linked_sessions`: the linked workspaces and their sessions (no transcript).
-// - Tool `message_session`: a message to a session of a linked workspace.
+// - Tool `message_session`: a message to a session of a linked workspace, or (with `project` and
+//   no `session`, WI-155) the start of a new session in a project of a linked workspace.
 // - Command `perry-workspace-message`: the server sends a message to this session as a prompt
 //   `/perry-workspace-message <delivery id>`. The command reads the message from the runner
 //   (`GET /context/workspace-message`) and makes the custom message `perry-workspace-message`
@@ -46,7 +47,21 @@ export const LIST_PARAMETERS = {
 export const MESSAGE_PARAMETERS = {
   type: "object",
   properties: {
-    session: { type: "string", description: "The id of the target session, from list_linked_sessions." },
+    session: {
+      type: "string",
+      description: "The id of the target session, from list_linked_sessions. Leave it out when you give a project.",
+    },
+    project: {
+      type: "string",
+      description:
+        "Start a NEW session in this project, with text as its first prompt. Give the project id, or its name with workspace. " +
+        "The project is in a linked workspace, or in your own workspace. Do not give session then.",
+    },
+    workspace: {
+      type: "string",
+      description: "With project: the workspace of the project (its id, slug or name). Needed when the project name is in more than one workspace.",
+    },
+    title: { type: "string", description: "With project: the title of the new session. Optional." },
     text: { type: "string", description: "The message. Say what you need, and give the context. The target cannot see your transcript." },
     mode: {
       type: "string",
@@ -56,7 +71,7 @@ export const MESSAGE_PARAMETERS = {
         "follow_up: the same. steer: a steering message when the target runs, else a normal prompt.",
     },
   },
-  required: ["session", "text"],
+  required: ["text"],
   additionalProperties: false,
 } as const;
 
@@ -150,20 +165,44 @@ export async function listLinkedSessions(
 /** Run one call of `message_session`. Exported for the test. */
 export async function messageSession(
   config: WorkspacesConfig,
-  params: { session?: string; text?: string; mode?: string },
+  params: { session?: string; text?: string; mode?: string; project?: string; workspace?: string; title?: string },
   signal?: AbortSignal,
 ) {
   try {
-    const session = typeof params?.session === "string" ? params.session.trim() : "";
+    const trim = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const session = trim(params?.session);
+    const project = trim(params?.project);
+    const workspace = trim(params?.workspace);
+    const title = trim(params?.title);
     const text = typeof params?.text === "string" ? params.text : "";
-    if (!session) throw new Error("session is required");
+    if (session && project) throw new Error("give a session, or a project to start a new session, not both");
+    if (!session && !project) throw new Error("session is required (or project, to start a new session)");
+    if (session && (workspace || title)) throw new Error("workspace and title are only for a new session (with project)");
     if (!text.trim()) throw new Error("text is required");
-    const body: Record<string, string> = { session, text };
+    const body: Record<string, string> = { text };
+    if (session) body.session = session;
+    if (project) body.project = project;
+    if (workspace) body.workspace = workspace;
+    if (title) body.title = title;
     if (params?.mode !== undefined && params.mode !== null) {
       if (!["auto", "follow_up", "steer"].includes(params.mode)) throw new Error("mode must be auto, follow_up or steer");
       body.mode = params.mode;
     }
     const answer = await call(config, "POST", "/workspaces/message", body, signal);
+    if (project) {
+      if (typeof answer?.session !== "string" || !answer.session) {
+        throw new Error("the server did not start a session. Update the server.");
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `New session started: ${answer.session}. Your message is its first prompt. Call message_session with session="${answer.session}" to send more, or read_thread to read it.`,
+          },
+        ],
+        details: { delivered: answer?.delivered === true, session: answer.session, status: answer?.status },
+      };
+    }
     return {
       content: [{ type: "text", text: `Message delivered. The target was ${answer?.status ?? "idle"} before it.` }],
       details: { delivered: answer?.delivered === true, status: answer?.status },
@@ -225,7 +264,9 @@ export function registerWorkspaces(pi: any) {
     description:
       "Send a message to a session of a linked workspace, for example to ask for a change or to report a bug. " +
       "The message goes in as a prompt, and the target can answer with the same tool. " +
-      "The target cannot see your transcript, so give all the context. Use list_linked_sessions to find the session id.",
+      "The target cannot see your transcript, so give all the context. Use list_linked_sessions to find the session id. " +
+      "To start a NEW session instead, give project (and workspace for a name) and no session: " +
+      "the new session works on a new worktree of the project, text is its first prompt, and the answer has its session id.",
     parameters: MESSAGE_PARAMETERS,
     async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined) {
       return messageSession(config, params ?? {}, signal);
