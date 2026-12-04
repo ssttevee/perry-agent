@@ -1,6 +1,6 @@
 # WI-142: Metadata of discovered models from the pi catalog
 
-- Status: todo
+- Status: done
 - Wave: 46
 - Depends on: 141
 - Path: `docker/runner/pi/perry/` (the discovery code, for example `discovery.ts`, and its tests), the Model providers page (`ui/perry-ui/src/views/settings/providers.rs`, `ui/perry-ui/src/model/providers.rs`) only if the defaults change, `docs/design.md` section 10
@@ -34,3 +34,33 @@ WI-141 decided that an extension cannot read the pi catalog. Check this again wi
 - On the live server, the proxy models show their real context windows and capabilities, and image models are not in the list.
 
 ## Log
+
+- Research result (pi 1.7.0, real code in a temporary folder). The WI-141 decision was wrong: an extension can read the pi catalog.
+  - `docs/extensions.md` of pi ("Available Imports") lists `@earendil-works/pi-ai/providers/all` as a package that pi maps for extensions. `dist/providers/all.d.ts` exports `getBuiltinProviders`, `getBuiltinModels(provider)` (chat, about 1700 models in 43 providers), `getBuiltinImageModels`, `getBuiltinClassifierModels` and `getBuiltinModelDataGeneratedAt`. A probe extension with `await import("@earendil-works/pi-ai/providers/all")` in the async factory worked with `pi --extension x.mjs --list-models`, also from a folder with no `node_modules`.
+  - The catalog has `gpt-6.1-terra`, `gpt-5.1`, `claude-sonnet-4-5`, `o3` and `gemini-2.5-pro` as chat models. Image models (`type: "image"`, 74) are only in `getBuiltinImageModels`; `gpt-image-1` is not a chat model.
+  - The pi.dev overlay: `dist/core/remote-catalog-provider.js` (`withRemoteCatalog`) saves it per built-in provider in `<agent dir>/models-store.json` (`dist/core/models-store.js`, `{ "<provider>": { models, lastModified, checkedAt, etag } }`), uses an entry only when `lastModified` is newer than `getBuiltinModelDataGeneratedAt()`, and merges it over the built-in list by type and id. This file format is internal to pi. Perry reads it with the same rule, best effort.
+  - `ExtensionContext.modelRegistry` (`dist/core/model-registry.d.ts`: `getAll`, `getAvailable`, `find`, `getModelsOfType`, `getProvider`) is only on events and commands, and shows the merged catalog. The factory gets no `ctx`, and the provider must register in the factory. So the extension uses the import, not the registry.
+- What I did (code: `docker/runner/pi/perry/discovery.ts`, tests: `discovery.test.mjs`; page: `ui/perry-ui/src/model/discovery.rs`, `views/settings/providers.rs`, `providers_tests.rs`; docs: `docs/design.md` section 10, `docs/dev-with-perry.md`):
+  - A catalog loader: one dynamic import, then the overlay. A failed import gives an empty catalog and one warning. Perry reads the overlay again at each refresh.
+  - A matcher: the same id (also `vendor/model`), then the id without one suffix (`-xhigh`, `-high`, `-medium`, `-low`, `-minimal`, `-max`, `-thinking` mark reasoning; `-fast` is a variant). Provider tie: the provider that the id names, else the first by name.
+  - Source order: override, endpoint, catalog, provider defaults, fallback. The catalog also gives the name (with the suffix, for example `Claude Sonnet 5.5 (high)`), `input` and `cost`.
+  - New default excludes: `*image*`, `*realtime*`, `*audio*`, `*transcribe*`, and ids that the catalog knows only as image or classifier models (also behind a vendor prefix).
+  - Offline tests with a fixture catalog (67 extension tests pass). A smoke test with real pi 1.7.0 and a fake endpoint: `gpt-6.1-terra` 272K, `claude-sonnet-5-5-high` 1M, `gemini-4-neon-xhigh` 1.0M with reasoning, `o3-mini-high` 200K; `gpt-image-2` and the embedding id were not listed; an unknown id got the defaults.
+  - Checks: `scripts/check-all.sh` on macOS, all 10 steps ok.
+- Decisions:
+  - The page wrote the WI-141 default list into existing files. A list that equals the old or the new default (any order) counts as the default and gets the new list. Any other list is the choice of the user and is the only rule. This makes the existing live providers get the new excludes with no change of the files.
+  - An include that names one id (no `*`, no `?`) keeps the id against the default list and the catalog rule. A wildcard include (`gpt-*`) does not, because it would bring the image models back. The work item said "include wins"; this is the narrow form of it.
+  - No `*search*` pattern: search variants are chat models.
+  - The cache is unchanged (endpoint data only). The catalog applies when the models are built, so an old runner and an old server are not affected.
+  - Not every catalog name suffix is a reasoning level: `-fast` gives no reasoning mark. Dates and `-preview` are not suffixes.
+- Not done:
+  - The live check on a real server (acceptance criterion 2) and the Linux and Windows checks. The orchestrator does them after the merge. Check that the proxy models show real context windows, that `gpt-image-*` is not in the list, and that a newer pi.dev overlay (`pi update --models`) changes the data.
+  - The page preview does not use the catalog (it cannot see it), so it shows an image-only id that has no excluded word in its name as kept.
+- Codex (`gpt-6.1-terra`, high): the plan was sound and I used it (my change: an include with a wildcard does not override the excludes, and the old default list counts as the default). The review had one finding: a vendor-prefixed id of an image-only catalog model (`openai/paint-pro`) was kept. Fixed in `78e421d5`, with a test.
+
+## Follow-ups
+
+- Use `ctx.modelRegistry` at `session_start` to refresh the catalog data of running sessions, if pi gives the factory access to it.
+- Give the page preview the catalog data (the runner answer needs the fields), so that it shows the real metadata and the image-only ids.
+- Let the page show the "default list" as a state, not as a text that the user can edit into a different list by accident.
+- A cost field in the overrides, if users need it (the catalog gives the cost of known models).

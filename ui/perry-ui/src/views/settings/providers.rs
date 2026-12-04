@@ -1656,7 +1656,11 @@ impl ProvidersView {
         ));
         rows.push(self.text_row(
             "Exclude ids",
-            Some("Patterns, as above. The default leaves out embedding, tts, whisper, dall-e and moderation ids."),
+            Some(
+                "Patterns, as above. The default leaves out embedding, tts, whisper, dall-e, \
+                 moderation, image, realtime, audio and transcribe ids, and ids that the pi \
+                 catalog lists only as image models. An id in Include (without `*`) stays.",
+            ),
             &d.exclude,
             stack,
             cx,
