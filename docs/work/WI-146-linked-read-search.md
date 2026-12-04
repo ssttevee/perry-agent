@@ -1,6 +1,6 @@
 # WI-146: Read and search across linked workspaces
 
-- Status: todo
+- Status: in-progress
 - Wave: 47
 - Depends on: 143
 - Path: `docker/runner/pi/perry/threads.ts` (and a part for search), `crates/perry-runner` (the loopback routes, a new file reader and search, the new `ServerToRunner` requests), `crates/perry-protocol/src/runner.rs`, `crates/perry-server` (the readable set, the `RunnerRequest` handlers, the rights, the rate limit), `docs/design.md` section 9.2.3
