@@ -61,6 +61,9 @@ struct Waiter {
     user_id: String,
     /// `None` after the first answer or a cancel: the first one wins.
     tx: Option<oneshot::Sender<Verdict>>,
+    /// A cancel came. It stays after an `Allow`, so a cancel between the answer and the
+    /// action still wins (see [`ask`]).
+    cancelled: bool,
 }
 
 /// The open confirmations of the server.
@@ -94,7 +97,7 @@ impl Confirmations {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn register(
+    pub(super) fn register(
         &self,
         workspace: WorkspaceId,
         session: SessionId,
@@ -108,9 +111,16 @@ impl Confirmations {
                 workspace,
                 user_id: user_id.to_owned(),
                 tx: Some(tx),
+                cancelled: false,
             },
         );
         rx
+    }
+
+    pub(super) fn was_cancelled(&self, session: SessionId, request_id: &str) -> bool {
+        self.lock()
+            .get(&(session, request_id.to_owned()))
+            .is_some_and(|w| w.cancelled)
     }
 
     fn remove(&self, session: SessionId, request_id: &str) {
@@ -152,10 +162,11 @@ impl Confirmations {
     /// End all open confirmations of a session. The waiting calls get `Cancelled`.
     pub fn cancel_session(&self, session: SessionId) {
         for ((s, _), waiter) in self.lock().iter_mut() {
-            if *s == session
-                && let Some(tx) = waiter.tx.take()
-            {
-                let _ = tx.send(Verdict::Cancelled);
+            if *s == session {
+                waiter.cancelled = true;
+                if let Some(tx) = waiter.tx.take() {
+                    let _ = tx.send(Verdict::Cancelled);
+                }
             }
         }
     }
@@ -163,10 +174,11 @@ impl Confirmations {
     /// End all open confirmations of a workspace (its runner connection ended).
     pub fn cancel_workspace(&self, workspace: WorkspaceId) {
         for waiter in self.lock().values_mut() {
-            if waiter.workspace == workspace
-                && let Some(tx) = waiter.tx.take()
-            {
-                let _ = tx.send(Verdict::Cancelled);
+            if waiter.workspace == workspace {
+                waiter.cancelled = true;
+                if let Some(tx) = waiter.tx.take() {
+                    let _ = tx.send(Verdict::Cancelled);
+                }
             }
         }
     }
@@ -319,6 +331,13 @@ pub async fn ask(
         Ok(Err(_)) => Verdict::Cancelled,
         Err(_) => Verdict::Timeout,
     };
+    // A cancel that came after the answer wins: the turn or the connection is gone.
+    let verdict =
+        if verdict == Verdict::Allow && st.agent_confirms.was_cancelled(session, &request_id) {
+            Verdict::Cancelled
+        } else {
+            verdict
+        };
     cleanup.end().await;
     verdict
 }

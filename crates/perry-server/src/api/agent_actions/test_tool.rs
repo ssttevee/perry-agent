@@ -26,7 +26,12 @@ pub(super) struct Tool;
 
 #[async_trait]
 impl AgentTool for Tool {
-    async fn plan(&self, _ctx: &ActionCtx<'_>, action: &str, args: &Value) -> ApiResult<Plan> {
+    async fn plan(&self, ctx: &ActionCtx<'_>, action: &str, args: &Value) -> ApiResult<Plan> {
+        // A test makes a private session shared while the call is between the check and the
+        // change.
+        if args.get("share").and_then(Value::as_bool) == Some(true) {
+            ctx.st.db.make_session_shared(&ctx.session.id).await?;
+        }
         let Some(marker) = args.get("marker").and_then(Value::as_str) else {
             return Err(ApiErr::bad_request("marker is required"));
         };

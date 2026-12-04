@@ -402,6 +402,24 @@ async fn run(
         }
         confirmed_by = Some(user_id.clone());
     }
+    // A free action: check again right before the change. A private session that became
+    // shared in the meantime can make the level `confirm`. Then the action does not run
+    // without the question. The agent can call again.
+    if gate.level != Level::Confirm {
+        let again = check(st, workspace, session_id, row, Some(&user_id)).await?;
+        if again.level != gate.level {
+            return Err(ApiErr::conflict(
+                "the level of this action changed. Call it again.",
+            ));
+        }
+        ctx = ActionCtx {
+            st,
+            user: again.ctx_user,
+            session: again.session,
+            workspace: again.workspace,
+            level: again.level,
+        };
+    }
     // 7. The record before the change. If it fails, nothing changes.
     let record_id = if row.writes {
         let new = info(gate.level).row("started", confirmed_by.as_deref());

@@ -175,6 +175,8 @@ What the core does for you, before `plan` and `execute`:
 5. It asks the user in the app for the level `confirm`, waits at most 10 minutes, and checks all again after the answer.
 6. It writes the record `started` before `execute` and `done` or `failed` after it. A read (`writes: false`) has no record.
 
+`execute` must check its own target again. The core does not know the target. If the target changed since `plan` (for example a config file has other content), `execute` must fail with a conflict, so the action does what the user saw.
+
 Do not do these steps again in a tool. Do not add a way to skip them (an argument, a flag). A tool cannot change its own level.
 
 The level table is `agent_actions/levels.rs`. WI-158 filled it with all the rows of section 4.1, in three blocks (`SESSION`, `CONFIG`, `SCHEDULE`). So a tool item usually does not change the table. A tool item changes the table only in its own block, for one of these reasons:
@@ -213,3 +215,14 @@ Record (section 4.2): migration `0158_agent_actions.sql`, `db/agent_actions.rs`.
 Runner and protocol: `RunnerRequest::AgentAction` and `RunnerResponse::AgentActionResult` (additive). The loopback route `POST /agent-actions` takes `{tool, action, args?}` and refuses other fields (for example `session_id` and `confirmed`). It waits at most 11 minutes for the server. An old server cannot decode the request and does not answer.
 
 Not done: no tool action (WI-159 to WI-161), no page for the record, no extension code. The extension must not cut the call at 30 seconds (section 7.1).
+
+Review of WI-158 (Codex, focus on bypasses). Fixed:
+
+- A free action is checked again right before the change. If the level became stricter in the meantime (a private session became shared), the call fails with a conflict and the agent can call again.
+- A cancel (end of the turn, loss of the runner connection) that comes after an `Allow` and before the change still wins.
+
+Known limits, for a follow-up:
+
+- The user of a shared session is the user of the last prompt in the database (section 3). A prompt that waits in the queue of a running turn counts at once. So a person with more rights can change the user of a turn that another person started. The fix needs the runner to say which prompt the running turn works for. A confirmation shows the dialog to the new user, but a `free` action does not ask. The risk is for the `free` actions of shared sessions only, and the rights of the user still apply.
+- `restore_status` reads `waiting_ui` and then writes `running`. A runner event in between can set another status, and the write replaces it. The window is a few milliseconds, and the next runner event corrects the status.
+- The core does not check the target of a confirmed plan (section 7.1). Each tool must do it.

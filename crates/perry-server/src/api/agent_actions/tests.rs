@@ -1115,3 +1115,42 @@ async fn the_record_survives_a_second_migration_run() {
     h.db.migrate().await.unwrap();
     assert_eq!(h.records().await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_private_session_that_becomes_shared_during_the_call_needs_the_question() {
+    let h = H::new().await;
+    let s = h.session(&h.ann, true).await;
+    h.prompt(&s, &h.ann).await;
+    let m = marker("became-shared");
+    // `gated` is free in a private session and `confirm` in a shared one. The test tool makes
+    // the session shared in `plan`. The core checks again and does not run the action.
+    let r = h
+        .act(
+            &s,
+            "perry_test",
+            "gated",
+            json!({"marker": m, "share": true}),
+        )
+        .await;
+    assert_eq!(error_code(&r), "conflict");
+    assert_eq!(executed(&m), 0);
+    assert!(h.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_answer_still_wins() {
+    use super::confirm::{AnswerOutcome, Confirmations};
+    let confirms = Confirmations::default();
+    let ws: WorkspaceId = "00000000-0000-7000-8000-000000000001".parse().unwrap();
+    let session: SessionId = "00000000-0000-7000-8000-000000000003".parse().unwrap();
+    let mut rx = confirms.register(ws, session, "perry-confirm-x", "u");
+    assert_eq!(
+        confirms.answer(session, "perry-confirm-x", "u", true),
+        AnswerOutcome::Accepted
+    );
+    assert_eq!(rx.try_recv().ok(), Some(super::confirm::Verdict::Allow));
+    assert!(!confirms.was_cancelled(session, "perry-confirm-x"));
+    // The runner connection ends after the answer and before the action.
+    confirms.cancel_workspace(ws);
+    assert!(confirms.was_cancelled(session, "perry-confirm-x"));
+}
