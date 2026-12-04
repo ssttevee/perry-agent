@@ -45,6 +45,13 @@ pub struct DaemonConfig {
     pub introspect_script: Option<PathBuf>,
     /// The time limit of one extension discovery run.
     pub discovery_timeout: Duration,
+    /// The private directory for the ssh-agents, their key files and the helper socket
+    /// (`PERRY_SSH_ROOT`, WI-164). It must not be on a shared volume.
+    pub ssh_root: PathBuf,
+    /// The `ssh-agent` program.
+    pub ssh_agent_bin: PathBuf,
+    /// The `ssh-add` program.
+    pub ssh_add_bin: PathBuf,
 }
 
 /// Where the runner image keeps the extension introspection script.
@@ -91,6 +98,9 @@ impl DaemonConfig {
             node_bin: "node".into(),
             introspect_script: None,
             discovery_timeout: crate::extensions::DISCOVERY_TIMEOUT,
+            ssh_root: std::env::temp_dir().join("perry-ssh"),
+            ssh_agent_bin: "ssh-agent".into(),
+            ssh_add_bin: "ssh-add".into(),
         }
     }
 
@@ -108,6 +118,7 @@ impl DaemonConfig {
     /// | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
     /// | `PERRY_NODE_BIN` | `node` | Node program for the extension introspection. |
     /// | `PERRY_INTROSPECT_SCRIPT` | `/opt/perry/pi/introspect/introspect.mjs` if it exists | The introspection script. An empty value turns it off. |
+    /// | `PERRY_SSH_ROOT` | `<temp dir>/perry-ssh` | The private directory for the ssh-agents. |
     /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/perry/index.ts` if it exists | The delegate extension. An empty value turns it off. |
     pub fn from_env() -> Result<Self, ConfigError> {
         let get = |name: &'static str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -151,6 +162,9 @@ impl DaemonConfig {
                 default.exists().then_some(default)
             }
         };
+        if let Some(v) = get("PERRY_SSH_ROOT") {
+            config.ssh_root = v.into();
+        }
         if let Some(v) = get("PERRY_NODE_BIN") {
             config.node_bin = v.into();
         }

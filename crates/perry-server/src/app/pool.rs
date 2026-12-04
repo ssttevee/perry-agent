@@ -223,6 +223,16 @@ impl RunnerClient for HookRunner {
             .await
             .map_err(map_err)
     }
+    async fn set_ssh_keys(
+        &self,
+        _: WorkspaceId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        self.client
+            .set_ssh_keys(keys, crate::ssh_keys::unlock_ttl_secs())
+            .await
+            .map_err(map_err)
+    }
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {
         self.events.subscribe()
     }
@@ -2324,6 +2334,32 @@ impl RunnerClient for RunnerPool {
         self.existing(workspace)
             .await?
             .sync_config(layers, secrets, env)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn set_ssh_keys(
+        &self,
+        workspace: WorkspaceId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        self.existing(workspace)
+            .await?
+            .set_ssh_keys(keys, crate::ssh_keys::unlock_ttl_secs())
+            .await
+            .map_err(map_err)
+    }
+
+    async fn set_session_ssh_keys(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        // A session of a runner that is not running has no agent: do not start a runner.
+        self.existing(workspace)
+            .await?
+            .set_session_ssh_keys(session, keys)
             .await
             .map_err(map_err)
     }

@@ -492,6 +492,7 @@ pub(crate) async fn create_session_core(
     };
     let sid: SessionId = mapping::id(&session.id)?;
 
+    crate::ssh_keys::prepare_session(st, ws, sid).await;
     let started = st
         .runner
         .start_session(
@@ -621,6 +622,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
         }
     };
     let sid: SessionId = mapping::id(&session.id)?;
+    crate::ssh_keys::prepare_session(st, ws, sid).await;
     let started = st
         .runner
         .start_session(
@@ -721,6 +723,7 @@ async fn ensure_started_with(
         return Ok(row.clone());
     }
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    crate::ssh_keys::prepare_session(st, ws, mapping::id(&row.id)?).await;
     let started = st
         .runner
         .start_session(
@@ -1347,10 +1350,39 @@ pub async fn ui_response(
         .request_id
         .starts_with(super::agent_actions::confirm::ID_PREFIX)
         && answer.is_none()
+        && r.value.is_none()
     {
         return Err(ApiErr::bad_request(
             "answer this request with confirmed or cancelled",
         ));
+    }
+    // A password dialog of the server (an SSH key unlock, WI-164) takes a text. The text goes
+    // only to the waiting call. It is not stored, and the event that ends the dialog has no
+    // answer.
+    let text_answer = req
+        .request_id
+        .starts_with(super::agent_actions::confirm::ID_PREFIX)
+        .then(|| r.value.clone())
+        .flatten();
+    if let Some(text) = text_answer {
+        use super::agent_actions::confirm::AnswerOutcome;
+        return match st
+            .agent_confirms
+            .answer_text(sid, &req.request_id, &user.user_id, text)
+        {
+            AnswerOutcome::Accepted => Ok(Json(Empty {})),
+            AnswerOutcome::WrongUser => Err(ApiErr::forbidden(
+                "only the user of this session can answer this request",
+            )),
+            AnswerOutcome::WrongKind => Err(ApiErr::bad_request(
+                "answer this request with confirmed or cancelled",
+            )),
+            AnswerOutcome::NotServer | AnswerOutcome::NotPending => Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                "ui_not_pending",
+                "the request is not open (it is already answered or it does not exist)",
+            )),
+        };
     }
     if let Some(allow) = answer {
         use super::agent_actions::confirm::AnswerOutcome;
@@ -1360,6 +1392,11 @@ pub async fn ui_response(
         {
             AnswerOutcome::NotServer => {}
             AnswerOutcome::Accepted => return Ok(Json(Empty {})),
+            AnswerOutcome::WrongKind => {
+                return Err(ApiErr::bad_request(
+                    "answer this request with a value or cancelled",
+                ));
+            }
             AnswerOutcome::WrongUser => {
                 return Err(ApiErr::forbidden(
                     "only the user of this session can answer this request",
@@ -1442,9 +1479,46 @@ pub async fn update(
         ));
     }
     if req.private == Some(false) && row.private {
-        // Only the owner reaches this point (`session_access`). The children follow, in one
-        // transaction.
+        // Only the owner reaches this point (`session_access`). The user keys leave the
+        // runner first (WI-164): the session and its private children lose their agent and
+        // their open unlock dialogs end before any of them is shared. If the runner cannot
+        // do it, the session stays private. The runner may hold an agent only when its owner
+        // has user keys.
+        let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+        let mut ids = st.db.private_children_of(&row.id).await?;
+        ids.insert(0, row.id.clone());
+        ids.sort();
+        let mut sessions = Vec::new();
+        for id in &ids {
+            sessions.push(mapping::id::<SessionId>(id)?);
+        }
+        // The locks stay until the sessions are shared: a late send of keys (a start, a key
+        // change) then waits, and finds a shared session.
+        let mut guards = Vec::new();
+        for session in &sessions {
+            guards.push(crate::ssh_keys::lock_session(*session).await);
+        }
+        let owner_has_keys = !st
+            .db
+            .list_ssh_keys(crate::db::SecretScope::User, Some(&row.created_by))
+            .await?
+            .is_empty();
+        if owner_has_keys || sessions.iter().any(|s| crate::ssh_keys::is_unsynced(*s)) {
+            for session in &sessions {
+                if let Err(err) = crate::ssh_keys::revoke_session(&st, ws, *session).await {
+                    tracing::warn!(%session, %err, "cannot take the SSH keys from the runner");
+                    return Err(ApiErr::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "ssh_keys_in_use",
+                        "the SSH keys of this session cannot be taken from the runner now, \
+                         so the session stays private. Try again when the runner is online",
+                    ));
+                }
+            }
+        }
+        // The children follow, in one transaction.
         let changed = st.db.make_session_shared(&row.id).await?;
+        drop(guards);
         for child in changed.iter().filter(|c| c.id != row.id) {
             st.publish_session_updated(child).await;
         }

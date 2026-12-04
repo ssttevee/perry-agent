@@ -378,6 +378,7 @@ Secret names (WI-018):
 
 - `provider.<name>`: an API key. It goes into `auth.json`.
 - `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret). The image also has `gh` with `GH_CONFIG_DIR=/ws/.config/gh`, and the system git config uses `gh` as the helper for github.com. The `gh` helper runs first and gives nothing when `gh` is not signed in, so the secret still works. See `docker/runner/README.md`.
+- `ssh.<name>`: the private key of an SSH key (WI-164, `docs/design-v11.md` section 3). Only the SSH key routes write it. The secret routes hide it and refuse writes, and it never goes to the runner as a provider key or a git credential.
 - `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
 
 Pi settings endpoints (WI-057). The writes stay on the config file API.
@@ -634,7 +635,7 @@ Client WebSocket messages:
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `list_provider_models {base_url, api_key?}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `set_ssh_keys {keys, unlock_ttl_secs}`, `set_session_ssh_keys {session_id, keys}` (WI-164), `remove_session {session_id}`, `list_provider_models {base_url, api_key?}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
 - Runner to server: `hello_ack {runner_version, protocol, boot_id}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`, `terminal_replay`, `terminal_output`, `terminal_exited`, `request {rid, body}`.
 - `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status`, `initial_commit` and `checkout` (the result has `commit`). Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`, `branch_missing`, `dirty_tree`, `branch_in_use`.

@@ -3565,3 +3565,69 @@ fn the_data_place_of_a_workspace_is_optional_on_the_wire() {
     let back: Workspace = serde_json::from_value(v).unwrap();
     assert_eq!(back.data_place, Some(DataPlace::Folder));
 }
+
+/// WI-164: SSH keys for the agents of the runner, and the unlock request.
+#[test]
+fn ssh_key_messages() {
+    use perry_protocol::runner::{ApiKey, RunnerSshKey};
+    let key = RunnerSshKey {
+        id: "k1".to_owned(),
+        scope: SecretScope::Workspace,
+        name: "deploy".to_owned(),
+        public_key: "ssh-ed25519 AAAA".to_owned(),
+        fingerprint: "SHA256:abc".to_owned(),
+        has_passphrase: false,
+        private_key: ApiKey("PRIVATE-TEXT".to_owned()),
+    };
+    check(
+        ServerToRunner::SetSshKeys {
+            id: RequestId(4),
+            keys: vec![key.clone()],
+            unlock_ttl_secs: 3600,
+        },
+        json!({"type": "set_ssh_keys", "id": 4, "unlock_ttl_secs": 3600, "keys": [{
+            "id": "k1", "scope": "workspace", "name": "deploy", "public_key": "ssh-ed25519 AAAA",
+            "fingerprint": "SHA256:abc", "private_key": "PRIVATE-TEXT"}]}),
+    );
+    let with_passphrase = RunnerSshKey {
+        has_passphrase: true,
+        ..key.clone()
+    };
+    check(
+        ServerToRunner::SetSessionSshKeys {
+            id: RequestId(5),
+            session_id: SESSION.parse().unwrap(),
+            keys: vec![with_passphrase],
+        },
+        json!({"type": "set_session_ssh_keys", "id": 5, "session_id": SESSION, "keys": [{
+            "id": "k1", "scope": "workspace", "name": "deploy", "public_key": "ssh-ed25519 AAAA",
+            "fingerprint": "SHA256:abc", "has_passphrase": true,
+            "private_key": "PRIVATE-TEXT"}]}),
+    );
+    check(
+        RunnerRequest::SshUnlock {
+            session_id: SESSION.parse().unwrap(),
+            key_id: "k1".to_owned(),
+            retry: false,
+        },
+        json!({"type": "ssh_unlock", "session_id": SESSION, "key_id": "k1"}),
+    );
+    check(
+        RunnerRequest::SshUnlock {
+            session_id: SESSION.parse().unwrap(),
+            key_id: "k1".to_owned(),
+            retry: true,
+        },
+        json!({"type": "ssh_unlock", "session_id": SESSION, "key_id": "k1", "retry": true}),
+    );
+    let answer = RunnerResponse::SshUnlockAnswer {
+        passphrase: ApiKey("PASS-TEXT".to_owned()),
+    };
+    check(
+        answer.clone(),
+        json!({"type": "ssh_unlock_answer", "passphrase": "PASS-TEXT"}),
+    );
+    // `Debug` shows no private key and no passphrase.
+    let shown = format!("{key:?} {answer:?}");
+    assert!(!shown.contains("PRIVATE-TEXT") && !shown.contains("PASS-TEXT"));
+}

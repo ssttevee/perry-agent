@@ -44,6 +44,10 @@ pub struct ApiConfig {
     /// administrator to copy it. Used only when no CA URL is set. The environment variable
     /// `PERRY_EXECUTOR_CA_FILE` replaces it when it is not empty.
     pub executor_ca_file: Option<String>,
+    /// How long an unlocked SSH key stays in an agent, in seconds (WI-164, design-v11
+    /// section 3.3). The default is 3600 (1 hour). The environment variable
+    /// `PERRY_API_SSH_UNLOCK_TTL_SECS` replaces it. 0 means the default.
+    pub ssh_unlock_ttl_secs: u64,
 }
 
 impl Default for ApiConfig {
@@ -58,6 +62,7 @@ impl Default for ApiConfig {
             public_url: String::new(),
             executor_ca_url: None,
             executor_ca_file: None,
+            ssh_unlock_ttl_secs: crate::ssh_keys::DEFAULT_UNLOCK_TTL_SECS,
         }
     }
 }
@@ -164,6 +169,7 @@ impl AppState {
         config: &ApiConfig,
     ) -> Self {
         let events = runner.events();
+        crate::ssh_keys::set_unlock_ttl(config.ssh_unlock_ttl_secs);
         let executors = super::executor_hub::ExecutorHub::new(runner.clone());
         let inner = Arc::new(StateInner {
             db,

@@ -201,7 +201,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-161](WI-161-perry-schedule-tool.md) | The perry_schedule tool | 53 | 158 | done |
 | [WI-162](WI-162-config-tool-discovery-providers.md) | perry_config manages the discovery providers | 54 | 160 | done |
 | [WI-163](WI-163-workspace-data-host-dir.md) | Workspace data on a host folder | 55 | – | done |
-| [WI-164](WI-164-ssh-keys-server.md) | SSH keys: server, runner, agents and the passphrase dialog | 55 | 158 | todo |
+| [WI-164](WI-164-ssh-keys-server.md) | SSH keys: server, runner, agents and the passphrase dialog | 55 | 158 | done |
 | [WI-165](WI-165-ssh-keys-ui.md) | SSH keys: clients and the password dialog | 56 | 164 (API contract) | todo |
 | [WI-166](WI-166-dotfiles-server.md) | Dotfiles: server, runner and git author | 55 | – | todo |
 | [WI-167](WI-167-dotfiles-ui.md) | Dotfiles: clients | 56 | 166 (API contract) | todo |

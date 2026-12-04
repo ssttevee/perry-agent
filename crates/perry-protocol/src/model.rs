@@ -456,6 +456,24 @@ pub struct SecretInfo {
     pub updated_at: Timestamp,
 }
 
+/// Public view of an SSH key (WI-164, design-v11 section 3). It never has the private key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKeyInfo {
+    /// The level of the key: `global` (the instance), `workspace` or `user`.
+    pub scope: SecretScope,
+    pub name: String,
+    /// The type of the key, as in the public key line (for example `ssh-ed25519`).
+    pub key_type: String,
+    /// The public key as one line, for example for the page of a git host.
+    pub public_key: String,
+    /// The fingerprint, as `ssh-keygen -l` shows it (`SHA256:...`).
+    pub fingerprint: String,
+    /// `true` when the private key needs a passphrase. The passphrase is not stored.
+    pub has_passphrase: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 /// Why a terminal ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

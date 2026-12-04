@@ -45,7 +45,9 @@ pub fn classify(name: &str) -> SecretKind {
 
 /// True for a secret that the API must not show.
 pub fn is_hidden(name: &str) -> bool {
-    matches!(classify(name), SecretKind::Reserved)
+    // `ssh.<name>` is the private key of an SSH key. Only the SSH key routes write it
+    // (WI-164), so the secret routes hide it and refuse writes.
+    matches!(classify(name), SecretKind::Reserved) || name.starts_with("ssh.")
 }
 
 /// Check a layer file path.

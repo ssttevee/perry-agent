@@ -107,6 +107,8 @@ pub(crate) struct State {
     session_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
     /// The answers of pi to `get_entries`, for the page requests of one read (WI-137).
     pub entries_cache: crate::entries_page::EntriesCache,
+    /// The ssh-agents of the workspace and of the private sessions (WI-164).
+    pub ssh: crate::ssh::SshAgents,
 }
 
 impl State {
@@ -127,6 +129,41 @@ fn new_boot_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{nanos:x}-{:x}", std::process::id())
+}
+
+/// The longest wait of the runner for the passphrase dialog of one try (the server waits 5
+/// minutes).
+const UNLOCK_REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(6 * 60);
+
+/// How the runner asks the server for the passphrase of a locked SSH key (WI-164).
+fn ssh_asker(requests: Arc<crate::delegates::RunnerRequests>) -> crate::ssh::AskFn {
+    use crate::ssh::UnlockError;
+    use perry_protocol::runner::{RunnerRequest, RunnerResponse};
+    Arc::new(move |session_id, key_id, retry| {
+        let requests = requests.clone();
+        Box::pin(async move {
+            let request = RunnerRequest::SshUnlock {
+                session_id,
+                key_id,
+                retry,
+            };
+            match requests.request_timeout(request, UNLOCK_REQUEST_WAIT).await {
+                Ok(RunnerResponse::SshUnlockAnswer { passphrase }) => Ok(passphrase.0),
+                Ok(RunnerResponse::Error { code, message }) => Err(match code.as_str() {
+                    "denied" => UnlockError::Denied(message),
+                    "timeout" => UnlockError::Timeout(message),
+                    "cancelled" => UnlockError::Cancelled(message),
+                    _ => UnlockError::Failed(message),
+                }),
+                Ok(_) => Err(UnlockError::Failed(
+                    "the server answered with the wrong response".to_owned(),
+                )),
+                Err(e) => Err(UnlockError::Failed(format!(
+                    "the server did not answer: {e}"
+                ))),
+            }
+        })
+    })
 }
 
 /// A git runner that reads the credential file of the workspace root.
@@ -166,6 +203,12 @@ impl Daemon {
                 import_ops::sweep(&ws_root, &session_dir, std::time::Duration::from_secs(3600));
             });
         }
+        let ssh = crate::ssh::SshAgents::new(
+            config.ssh_root.clone(),
+            config.ssh_agent_bin.clone(),
+            config.ssh_add_bin.clone(),
+        );
+        ssh.set_asker(ssh_asker(delegates.requests().clone()));
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
@@ -195,6 +238,7 @@ impl Daemon {
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
                 entries_cache: crate::entries_page::EntriesCache::default(),
+                ssh,
             }),
         }
     }
@@ -229,5 +273,6 @@ impl Daemon {
     pub async fn shutdown(&self) {
         self.state.terminals.shutdown();
         self.state.supervisor.shutdown().await;
+        self.state.ssh.shutdown().await;
     }
 }

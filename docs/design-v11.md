@@ -56,29 +56,72 @@ The code is in `crates/perry-server/src/docker/` (`data_dir.rs` has the helper s
 
 ### 3.1 Data
 
-- A key is a secret (the existing `secrets` table, scopes `global`, `workspace`, `user`) with the reserved name `ssh.<name>`. The value is the private key in OpenSSH format, encrypted as all secrets. A second row of metadata (or a new table `ssh_keys`, decided by WI-164) has the name, the type, the public key, the fingerprint, `has_passphrase`, and the times.
-- Generate: the server makes an `ed25519` key, with an optional passphrase that the user gives in the app at that time. The answer has the public key, so the user can paste it into GitHub. The passphrase is not stored.
-- Import: the user pastes a private key in the app. A key with a passphrase stays encrypted. The server reads the public part (it can do this without the passphrase for OpenSSH keys) and checks the format. A key in another format is refused with a clear text.
-- The public key and the fingerprint are readable for all who can see the level. The private key is never sent back by any route.
+- A key has two rows. The metadata is in the new table `ssh_keys` (migration `0164_ssh_keys.sql`): `id`, `scope` (`global`, `workspace`, `user`), `owner_id`, `name`, `key_type`, `public_key`, `fingerprint`, `has_passphrase`, `created_at`, `updated_at`. The private key is the secret `ssh.<name>` of the same scope and owner (the table `secrets`, encrypted as all secrets). One transaction writes or removes both rows. A name is unique at its level.
+- The secret routes hide the names that start with `ssh.` and refuse writes to them. Only the SSH key routes write them.
+- Generate: the server makes an `ed25519` key. The user can give a passphrase in the app. The passphrase encrypts the stored key (OpenSSH format, bcrypt KDF) and is not stored. The answer has the public key, so the user can paste it into GitHub.
+- Import: the user pastes a private key in the OpenSSH format. A key with a passphrase stays encrypted. The server reads the public part without the passphrase and checks the format. Keys in an old PEM format, PuTTY keys, public keys and keys on a security key (FIDO) are refused with a clear text. The comment of an imported key is not shown.
+- The public key and the fingerprint are readable for all who can see the level. The private key and the passphrase are never in an answer, a log, a record or an event.
+- Limits: 32 keys at one level, a private key of at most 32 KiB, a name of 1 to 64 characters (`a-z`, `A-Z`, `0-9`, `.`, `_`, `-`; the first is a letter or a digit).
+
+### 3.1.1 Routes (the contract for WI-165)
+
+All paths start with `/api/v1`. The three levels have the same four routes:
+
+| Level | Base path | Read | Write |
+|---|---|---|---|
+| Instance | `/config/global/ssh-keys` | any signed-in user | instance admins |
+| Workspace | `/workspaces/{ws}/ssh-keys` | `View` | `ManageSecrets` (owners) |
+| User | `/users/me/ssh-keys` | the user | the user |
+
+```
+GET    <base>                 -> {items: [SshKeyInfo]}            (ordered by name)
+POST   <base>/generate        {name, passphrase?}  -> 201 SshKeyInfo
+POST   <base>/import          {name, private_key}  -> 201 SshKeyInfo
+DELETE <base>/{name}          -> 204
+```
+
+`SshKeyInfo` is `{scope, name, key_type, public_key, fingerprint, has_passphrase, created_at, updated_at}` (`perry-protocol` `SshKeyInfo`). `scope` is `global`, `workspace` or `user`. `public_key` is one line (`ssh-ed25519 AAAA...`, no comment). `fingerprint` is `SHA256:...`.
+
+Errors: 400 `invalid_request` (a bad name, a bad key; the message says what is wrong, and never shows the key), 409 `conflict` (the name exists; Perry never replaces a key, so the user deletes it first), 409 `limit`, 403 `forbidden`, 404 (a missing key, a workspace that the user cannot see). A change to the instance or a workspace level returns the header `x-perry-sync: ok|pending`, as for the secrets. A user key change sends the keys to the runners of the private sessions of that user.
 
 ### 3.2 Which keys a session gets
 
 - All sessions of a workspace: the instance keys and the workspace keys. A workspace key with the same name replaces an instance key.
-- A private session (`docs/design-v10.md` section 2) also gets the user keys of its owner. A shared session never gets a user key.
-- The runner starts an ssh-agent for the workspace (instance and workspace keys) and a separate agent for each private session that has user keys. Each pi process, terminal and session command gets `SSH_AUTH_SOCK` of its agent. A key without a passphrase is added to the agent when the runner gets it. A key with a passphrase is added only after an unlock (3.3).
-- `~/.ssh/known_hosts` has the host keys of github.com, gitlab.com and codeberg.org by default (from a file in the image). A dotfile (section 4) can add more. `StrictHostKeyChecking` stays on.
+- A private session (`docs/design-v10.md` section 2) also gets the user keys of its owner. A shared session never gets a user key. A child of a private session (a delegate, a side chat, a scheduled run of a private schedule) is private and has the same owner, so it gets the same keys.
+- The server sends the keys to the runner (`docs/design.md`, runner protocol): `set_ssh_keys {keys, unlock_ttl_secs}` has the workspace set, in full, with each push of the workspace (after a runner connects and after each change). `set_session_ssh_keys {session_id, keys}` has the user keys of one private session. The server sends it before each start of a pi process or a terminal of that session, and after each change of the user keys. An empty list removes the agent of the session. Both are separate messages, so an old runner (`unsupported`) still works, without SSH keys.
+- The runner starts one ssh-agent for the workspace (instance and workspace keys) and one for each private session that has user keys (workspace keys and user keys). A pi process and a terminal get `SSH_AUTH_SOCK` of the agent of their session. A session with no agent of its own uses the workspace agent. A key without a passphrase goes into the agent through `ssh-add -` and is never a file.
+- A key with a passphrase is a file `slot<N>` (mode 0600) in the private directory of the agent, with the public key in `slot<N>.pub`. The system `ssh_config` of the image has `IdentityFile ${PERRY_SSH_DIR}/slot0` to `slot15`, so ssh finds the files. At most 16 keys with a passphrase for one agent.
+- A change of the key list keeps the keys that stay in the list, also the unlocked ones. A key that leaves the list leaves the agent and its file is removed.
+- `/etc/ssh/ssh_known_hosts` has the host keys of github.com, gitlab.com and codeberg.org by default (from a file in the image, with the fingerprints checked at build time). `~/.ssh/known_hosts` and a dotfile (section 4) can add more. `StrictHostKeyChecking` stays on.
+- Take-back: when a private session becomes shared, the server first takes the user keys from the runner (an empty `set_session_ssh_keys` for the session and its private children) and ends its open unlock dialogs. If the runner cannot do it, the change fails (503 `ssh_keys_in_use`) and the session stays private. This is only needed when the owner has user keys.
+- Limit (the same as `docs/design-v10.md` section 2.2): all sessions of a workspace run in one container with one OS user. A shell in a shared session can look for the socket of another agent or for the key files, and use them. Perry makes sure that it never gives a user key to a shared session, and it cannot stop a shell that looks for the files. The docs say this. The agent of a private session is stopped when the session becomes shared.
+- Not done: the git operations of the runner itself (for example the clone of a project with an SSH URL) do not use the agent. Only the processes of a session do.
 
 ### 3.3 Passphrase dialog
 
-- When ssh needs a key that is locked, the runner asks the server (through a helper that ssh starts as `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`, or through the agent confirm path; WI-164 decides). The server shows a password dialog to the acting user (`docs/design-v10.md` section 3) through the same server-made `ui_request` as the confirmation of agent actions (WI-158), with a `password` flag so that the client hides the input. An old client shows a plain input; the dialog text says so.
-- Only the acting user can answer. A wrong passphrase gives a second try, then an error. No answer in 5 minutes: the ssh command fails.
-- The unlocked key stays in the agent for the time of the setting `unlock_ttl` (default 1 hour, `ssh-add -t`). The passphrase is never written to disk, the database or a log.
+Decision (WI-164): `SSH_ASKPASS` with a helper, and the runner mediates the unlock. Reason: ssh calls the helper only for a key file that it must read. It never calls it for a key that is only in an agent, and `ssh-add -c` asks to confirm a key that is already unlocked. So a locked key is a file, and the helper asks the runner when ssh must read it.
+
+- The runner gives each pi process `SSH_ASKPASS` (a script that starts `perry-runner ssh-askpass`), `SSH_ASKPASS_REQUIRE=force` (a pi process has no terminal), `PERRY_SSH_SOCKET`, `PERRY_SSH_DIR` and `PERRY_SSH_SESSION` (the session id). A terminal gets the same, without `SSH_ASKPASS_REQUIRE`: ssh asks on the terminal itself.
+- The helper answers only the prompt `Enter passphrase for <PERRY_SSH_DIR>/slotN`. It refuses all other prompts (a password, a host key question). It sends the prompt and the session to the runner over a socket (mode 0600). It prints the passphrase that the runner gives. A message for the user goes to the standard error. The passphrase is never in an argument, an environment variable, a file or a log.
+- The runner asks the server with the runner request `ssh_unlock {session_id, key_id, retry}` and waits. The runner refuses a request for the agent of another private session. Then the runner checks the answer with `ssh-add -t <unlock_ttl> slotN`. For this it gives `ssh-add` a one-use grant (a random token in `PERRY_SSH_GRANT`), so the helper of `ssh-add` gets the passphrase from the runner and not from the user. A wrong passphrase gets one more try (`retry: true`). Then the helper fails with a clear text, and ssh goes on without the key. A second ssh call that waited for the same key gets the passphrase from the memory of the runner for 2 seconds.
+- The server shows the dialog to the acting user (`docs/design-v10.md` section 3) through the same server-made `ui_request` as the confirmation of agent actions (WI-158). The request is the pi `input` method with one more field:
+
+  ```json
+  {"type": "extension_ui_request", "id": "perry-confirm-<uuid>", "method": "input",
+   "title": "Passphrase for SSH key \"deploy\"", "message": "...", "placeholder": "", "password": true}
+  ```
+
+  A client that knows `password: true` shows a hidden input (the contract for WI-165). An old client shows a plain input, and the `message` says so. The title says "Wrong passphrase ... Try again" for the second try.
+- The answer is `POST /sessions/{s}/ui-response` with `{request_id, value: "<passphrase>"}`, or `{request_id, cancelled: true}`. The server handles it itself. It does not go to the runner as a pi dialog, and it is not stored. `ui_resolved` has no answer. `{confirmed: ...}` for a password dialog, and `{value}` for a confirmation, give 400. Only the acting user can answer: another user gets 403 and the dialog stays open. A second answer gets 409 `ui_not_pending`.
+- The server checks the key again after the answer. A change of the user, the session or the key during the dialog ends the unlock (`cancelled`). The rules for a key: an instance key, any session; a workspace key, the sessions of that workspace; a user key, only a private session of its owner, asked by the owner. Any other request gets `not_found`, so a key of another level is not visible.
+- No answer in 5 minutes (`PASSWORD_WAIT`): the ssh command fails (`timeout`). A cancel gives `denied`. The end of the session or of the runner connection gives `cancelled`. The session status is `waiting_ui` while the dialog is open.
+- The unlocked key stays in the agent for the setting `api.ssh_unlock_ttl_secs` (env `PERRY_API_SSH_UNLOCK_TTL_SECS`, default 3600, `ssh-add -t`). The next use after that needs a new unlock. The passphrase is never written to disk, the database or a log. It stays in the memory of the server only while the request is open, and in the memory of the runner for the time of the unlock.
 
 ### 3.4 Clients (WI-165)
 
 - Settings > Instance > SSH keys (admins), Settings > workspace > SSH keys (owners), and Settings > Account > SSH keys (each user).
 - Each page: the list (name, type, fingerprint, passphrase yes or no, public key with a copy button), "Generate", "Import", "Delete".
-- The password dialog: a hidden input for a `ui_request` with the `password` flag.
+- The password dialog: a hidden input for a `ui_request` with the `password` flag (section 3.3). The answer is `value` or `cancelled`.
 
 ## 4. Dotfiles (WI-166, WI-167)
 

@@ -1307,6 +1307,46 @@ impl RunnerClient {
         expect_ack(r)
     }
 
+    /// Replace the SSH keys of the workspace agent (WI-164).
+    pub async fn set_ssh_keys(
+        &self,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+        unlock_ttl_secs: u64,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::SetSshKeys {
+                    id,
+                    keys,
+                    unlock_ttl_secs,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Replace the user keys of a private session (WI-164). An empty list removes its agent.
+    pub async fn set_session_ssh_keys(
+        &self,
+        session_id: SessionId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::SetSessionSshKeys {
+                    id,
+                    session_id,
+                    keys,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
     /// Answer a runner request ([`ClientEvent::Request`]). The answer goes out on the
     /// connection that is up now. When the connection is down, the runner has already failed
     /// the request with `disconnected`, so the answer is dropped.

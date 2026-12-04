@@ -11,6 +11,11 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The helper of ssh must not start the logger: it runs for each ssh call.
+    if std::env::args().nth(1).as_deref() == Some("ssh-askpass") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(perry_runner::ssh::askpass_main(&args));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with_writer(std::io::stderr)

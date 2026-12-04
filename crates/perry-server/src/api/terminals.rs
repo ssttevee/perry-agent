@@ -1414,6 +1414,7 @@ pub async fn create(
         );
         return Ok(Json(terminal));
     }
+    crate::ssh_keys::prepare_session(&st, ws, sid).await;
     // The reservation frees its slot when this call fails or is cancelled (it drops).
     st.runner
         .terminal_open(

@@ -520,6 +520,32 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Replace the SSH keys of the workspace agent in the runner (WI-164). `keys` are the
+    /// instance and workspace keys. The default body fails. Use
+    /// `crate::ssh_keys::push_workspace_keys` to call it.
+    async fn set_ssh_keys(
+        &self,
+        _workspace: WorkspaceId,
+        _keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot set SSH keys".to_owned(),
+        ))
+    }
+
+    /// Replace the user keys of a private session in the runner (WI-164). An empty list takes
+    /// them back. The default body fails.
+    async fn set_session_ssh_keys(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+        _keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot set SSH keys".to_owned(),
+        ))
+    }
+
     /// Start a terminal in the runner (design-v2 section 8.3). The default body fails.
     async fn terminal_open(
         &self,
