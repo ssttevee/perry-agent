@@ -1,6 +1,6 @@
 # WI-148: Thread links across workspaces: link picker and chips
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: – (the contract is `docs/design-v9.md` section 10)
 - Path: `crates/perry-client-core` (the session lists of linked workspaces, the pending links), `crates/perry-protocol` (the optional fields of a link entry, shared with WI-147), the link picker of the prompt box and the link chips in `ui/perry-ui` (`views/draft.rs`, `views/prompt_popover*`, the session header or transcript where `Session.links` shows)
