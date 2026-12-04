@@ -367,6 +367,8 @@ pub(crate) fn after_turn(sh: &Shared, sid: &str, text: &str) {
             );
         }
     }
+    // A message from a linked workspace (design v9 section 5, WI-144).
+    super::workspace_links::emit_message(sh, sid, text);
     if text.contains("editor") {
         emit(
             sh,

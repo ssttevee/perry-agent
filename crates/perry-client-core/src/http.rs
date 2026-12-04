@@ -14,6 +14,7 @@ use perry_protocol::rest::{
     UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, UpdateWorkspaceRequest,
     VersionResponse,
 };
+use perry_protocol::workspace_links::{CreateWorkspaceLinkRequest, WorkspaceLink};
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
     SessionId, SessionMarks, Terminal, TerminalId, User, UserId, Workspace, WorkspaceId,
@@ -569,6 +570,31 @@ impl Api {
         );
         let _: Empty = self.send(rb).await?;
         Ok(())
+    }
+
+    // ---- workspace links (WI-144) ----
+
+    pub async fn workspace_links(&self, workspace: WorkspaceId) -> Result<Vec<WorkspaceLink>> {
+        let path = format!("/workspaces/{workspace}/links");
+        Ok(self.get::<List<WorkspaceLink>>(&path).await?.items)
+    }
+
+    pub async fn create_workspace_link(
+        &self,
+        workspace: WorkspaceId,
+        request: &CreateWorkspaceLinkRequest,
+    ) -> Result<WorkspaceLink> {
+        self.post(&format!("/workspaces/{workspace}/links"), request)
+            .await
+    }
+
+    pub async fn remove_workspace_link(&self, workspace: WorkspaceId, link_id: &str) -> Result<()> {
+        let rb = self.request(
+            Method::DELETE,
+            &format!("/workspaces/{workspace}/links/{}", encode_path(link_id)),
+        );
+        // The route answers 204 with no body, so the body is not decoded.
+        self.send_raw(rb).await.map(|_| ())
     }
 
     pub async fn create_project(

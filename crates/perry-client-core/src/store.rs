@@ -22,6 +22,7 @@ use perry_protocol::rest::{
     UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
     UpdateWorkspaceRequest,
 };
+use perry_protocol::workspace_links::{CreateWorkspaceLinkRequest, WorkspaceLink};
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
     ScheduleRun, SecretInfo, Session, SessionId, SessionMarks, SessionStatus, SessionTrigger, User,
@@ -123,6 +124,9 @@ pub enum Change {
     Terminal(crate::ids::TerminalKey),
     /// An executor list or an executor status changed (WI-091).
     Executors(ServerId),
+    /// The links of a workspace may have changed (WI-144). An open links page loads its list
+    /// again.
+    WorkspaceLinks(ServerId, WorkspaceId),
 }
 
 /// A server with its connection status.
@@ -313,6 +317,11 @@ impl Inner {
             .unwrap_or(false);
         self.notify(Change::Workspaces(server));
         is_new
+    }
+
+    /// Tell the clients that the links of a workspace may have changed.
+    pub fn notify_workspace_links(&self, server: ServerId, workspace: WorkspaceId) {
+        self.notify(Change::WorkspaceLinks(server, workspace));
     }
 
     /// Take a ticket before a project request starts. A reload result is applied only if no
@@ -1538,6 +1547,51 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         api.remove_member(workspace, user).await?;
         self.reload_workspaces(&api, server).await;
+        Ok(())
+    }
+
+    /// The links of a workspace (design v9 section 3). An older server answers 404.
+    pub async fn workspace_links(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<WorkspaceLink>> {
+        self.inner
+            .require_api(server)?
+            .workspace_links(workspace)
+            .await
+    }
+
+    /// Link `workspace` to `other`. The caller must be an owner of both, or an admin.
+    pub async fn create_workspace_link(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        other: WorkspaceId,
+    ) -> Result<WorkspaceLink> {
+        let api = self.inner.require_api(server)?;
+        let link = api
+            .create_workspace_link(
+                workspace,
+                &CreateWorkspaceLinkRequest {
+                    workspace_id: other,
+                },
+            )
+            .await?;
+        self.inner.notify_workspace_links(server, workspace);
+        Ok(link)
+    }
+
+    /// Remove a link. `link_id` is the `id` of the link.
+    pub async fn remove_workspace_link(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        link_id: &str,
+    ) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.remove_workspace_link(workspace, link_id).await?;
+        self.inner.notify_workspace_links(server, workspace);
         Ok(())
     }
 

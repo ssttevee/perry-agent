@@ -231,3 +231,5 @@ mod side_chat_tests;
 mod side_chat_v2_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workspace_message_tests;

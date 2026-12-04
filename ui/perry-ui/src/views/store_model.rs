@@ -29,6 +29,8 @@ pub enum ModelEvent {
     Terminal(TerminalKey),
     /// An executor list or an executor status changed (WI-091). Read the store.
     Executors(ServerId),
+    /// The links of a workspace may have changed (WI-144). Read the store.
+    WorkspaceLinks(ServerId, perry_protocol::WorkspaceId),
 }
 
 /// Wait for the next change of the store.
@@ -117,6 +119,7 @@ impl StoreModel {
                 Change::Terminal(k) => events.push(ModelEvent::Terminal(k)),
                 Change::PanelTabs(k) => events.push(ModelEvent::PanelTabs(k)),
                 Change::Executors(s) => events.push(ModelEvent::Executors(s)),
+                Change::WorkspaceLinks(s, w) => events.push(ModelEvent::WorkspaceLinks(s, w)),
                 _ => lists = true,
             }
         }
