@@ -1,6 +1,6 @@
 # WI-143: Workspace links: server, runner and tools
 
-- Status: todo
+- Status: in-progress
 - Wave: 47
 - Depends on: –
 - Path: `crates/perry-server` (migration `0143_workspace_links.sql`, the db code, `api/` routes, the runner request handlers), `crates/perry-protocol` (`RunnerRequest`, REST types), `crates/perry-runner` (loopback routes), `docker/runner/pi/perry/workspaces.ts` and `index.ts`, `docs/design.md`
