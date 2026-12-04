@@ -58,6 +58,13 @@ WI-141 decided that an extension cannot read the pi catalog. Check this again wi
   - The page preview does not use the catalog (it cannot see it), so it shows an image-only id that has no excluded word in its name as kept.
 - Codex (`gpt-6.1-terra`, high): the plan was sound and I used it (my change: an include with a wildcard does not override the excludes, and the old default list counts as the default). The review had one finding: a vendor-prefixed id of an image-only catalog model (`openai/paint-pro`) was kept. Fixed in `78e421d5`, with a test.
 
+### Live check (2026-12-04, `0.0.2-dev.12`)
+
+- The workspace model list went from 31 to 22 models: the 9 image models of the proxy are out.
+- 17 of the 21 proxy models matched the pi catalog. Examples from `pi --extension ... --list-models` in the workspace container: `claude-sonnet-5-5-high` 1M context, 128K output, reasoning, images; `gemini-4-neon-xhigh` 1.0M, 65.5K; `gpt-6.1-terra` 272K, 128K. The names come from the catalog ("Claude Sonnet 5.5 (high)").
+- 4 proxy ids have no catalog match and keep the defaults: `codex-auto-review`, `gemini-3-flash`, `gemini-3.8-flash-tiered`, `gpt-6-chat-thinking`. The local server model also keeps the defaults (its endpoint gives only the id).
+- `checks`: Windows ran all 10 steps on the merge commit; `node --test` now uses `--test-reporter=tap` (`859b119e`), checked on Windows (Node 24) and macOS.
+
 ## Follow-ups
 
 - Use `ctx.modelRegistry` at `session_start` to refresh the catalog data of running sessions, if pi gives the factory access to it.
