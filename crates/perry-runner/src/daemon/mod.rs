@@ -86,6 +86,8 @@ pub(crate) struct State {
     pub git: Git,
     /// The shells on a PTY (design-v2 section 8.3).
     pub terminals: Arc<Terminals>,
+    /// The environment settings of the workspace (WI-149).
+    pub env_settings: Arc<crate::env_settings::EnvSettings>,
     /// Names this runner process. It is sent in `hello_ack`.
     pub boot_id: String,
     /// Serializes `write_layers`.
@@ -167,6 +169,7 @@ impl Daemon {
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
+        let env_settings = crate::env_settings::EnvSettings::new(config.ws_root.join("cache"));
         let discovery = crate::extensions::Discovery {
             node_bin: config.node_bin.clone(),
             script: config.introspect_script.clone(),
@@ -182,6 +185,7 @@ impl Daemon {
                 config,
                 git,
                 terminals,
+                env_settings,
                 boot_id: new_boot_id(),
                 layers_lock: Mutex::new(()),
                 models: crate::models::ModelCache::default(),

@@ -1260,6 +1260,7 @@ impl RunnerClient {
         &self,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        env: Option<BTreeMap<String, String>>,
     ) -> Result<(), ClientError> {
         let r = self
             .request(
@@ -1267,6 +1268,7 @@ impl RunnerClient {
                     id,
                     layers,
                     secrets,
+                    env,
                 },
                 self.config.request_timeout,
                 None,

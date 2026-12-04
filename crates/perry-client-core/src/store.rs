@@ -128,6 +128,9 @@ pub enum Change {
     /// The links of a workspace may have changed (WI-144). An open links page loads its list
     /// again.
     WorkspaceLinks(ServerId, WorkspaceId),
+    /// The environment settings of a level changed (design v9 section 11). `None` is the
+    /// instance level. A page that shows the settings loads them again.
+    EnvSettings(ServerId, Option<WorkspaceId>),
 }
 
 /// A server with its connection status.

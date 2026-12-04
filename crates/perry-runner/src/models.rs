@@ -4,6 +4,7 @@
 //! that session. [`query`] starts a short, separate `pi --mode rpc --no-session` and stops it.
 //! [`ModelCache`] keeps the answer for a short time.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use perry_protocol::ModelInfo;
@@ -22,8 +23,9 @@ pub async fn query(
     agent_dir: &Path,
     cwd: &Path,
     extension: Option<&Path>,
+    env: &BTreeMap<String, String>,
 ) -> Result<Vec<ModelInfo>> {
-    with_session(pi_bin, agent_dir, cwd, extension, async |session| {
+    with_session(pi_bin, agent_dir, cwd, extension, env, async |session| {
         collect(session).await
     })
     .await
@@ -128,9 +130,12 @@ impl ModelCache {
         agent_dir: &Path,
         cwd: &Path,
         extension: Option<&Path>,
+        env: &BTreeMap<String, String>,
     ) -> Result<Vec<ModelInfo>> {
         self.cache
-            .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd, extension).await)
+            .get_or_query(cwd, async || {
+                query(pi_bin, agent_dir, cwd, extension, env).await
+            })
             .await
     }
 }

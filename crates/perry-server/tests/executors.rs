@@ -833,6 +833,19 @@ async fn an_exec_relays_chunks_output_exit_and_the_result() {
     let (id, key) = h.enroll(&w.admin, "mac", 1).await;
     let mut ex = FakeExecutor::connect(h, &id, &key).await;
     let ws = w.wid();
+    // The environment settings go with the command: `{WORKSPACE}` is replaced, `${NAME}` stays.
+    h.db.replace_env(
+        Some(&w.ws),
+        &[perry_server::db::EnvRow {
+            name: "MY_DIR".into(),
+            value: Some("${PERRY_CACHE_DIR}/{WORKSPACE}".into()),
+            unset: false,
+        }],
+        0,
+        "test",
+    )
+    .await
+    .unwrap();
 
     // Two chunks arrive before the handler runs. The third arrives after the accept.
     let body = w.start("run-1", &format!("id:{id}"), 3, Some("echo hi"));
@@ -853,11 +866,25 @@ async fn an_exec_relays_chunks_output_exit_and_the_result() {
         command,
         timeout_s,
         session_id,
+        env,
         ..
     } = ex.recv().await
     else {
         panic!("no exec_start");
     };
+    assert_eq!(
+        env,
+        std::collections::BTreeMap::from([
+            (
+                "XDG_CACHE_HOME".to_owned(),
+                "${PERRY_CACHE_DIR}/xdg".to_owned()
+            ),
+            (
+                "MY_DIR".to_owned(),
+                format!("${{PERRY_CACHE_DIR}}/{}", w.ws)
+            ),
+        ])
+    );
     assert_eq!(bundle_chunks, 3);
     assert_eq!(snapshot, SNAPSHOT);
     assert_eq!(command.as_deref(), Some("echo hi"));
@@ -1394,11 +1421,16 @@ async fn a_terminal_on_an_executor_syncs_opens_relays_and_ends_with_the_connecti
         cols,
         rows,
         title,
+        env,
         ..
     } = ex.recv().await
     else {
         panic!("no terminal_open");
     };
+    assert_eq!(
+        env.get("XDG_CACHE_HOME").map(String::as_str),
+        Some("${PERRY_CACHE_DIR}/xdg")
+    );
     assert!(
         h.runner.calls().iter().any(
             |c| matches!(c, Call::ExecutorSync { executor, .. } if executor.to_string() == id)

@@ -79,7 +79,8 @@ pub fn marker_on_own_line(output: &[u8]) -> bool {
 pub fn run(shell: &ShellSpec, cwd: &Path, seconds: u64) -> anyhow::Result<Report> {
     let (program, args) = shell.terminal_command();
     println!("pty-check: {program} {args:?} in {}", cwd.display());
-    let spawned = spawn_pty(shell, cwd, 80, 24).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let spawned = spawn_pty(shell, cwd, 80, 24, &crate::exec::ChildEnv::default())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut child = spawned.child;
     let mut reader = spawned.reader;
     let mut writer = spawned.writer;

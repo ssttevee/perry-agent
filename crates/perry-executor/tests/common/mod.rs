@@ -406,6 +406,7 @@ impl Setup {
             command: spec.command,
             timeout_s: spec.timeout_s,
             sync_back: spec.sync_back,
+            env: spec.env,
         });
         for (index, chunk) in chunks.into_iter().enumerate() {
             self.conn.send(&ServerToExecutor::BundleChunk {
@@ -488,6 +489,8 @@ pub struct Exec {
     pub command: Option<String>,
     pub timeout_s: u32,
     pub sync_back: bool,
+    /// The environment settings of the server.
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl Exec {
@@ -499,7 +502,14 @@ impl Exec {
             command: Some(command.to_owned()),
             timeout_s: 60,
             sync_back: false,
+            env: Default::default(),
         }
+    }
+
+    /// Add one environment setting of the server.
+    pub fn with_env(mut self, name: &str, value: &str) -> Self {
+        self.env.insert(name.to_owned(), value.to_owned());
+        self
     }
 }
 

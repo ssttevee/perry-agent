@@ -17,6 +17,7 @@
 //! - Pushes of one workspace run one at a time. Each push reads the state inside the lock, so
 //!   an older change cannot overwrite a newer one.
 
+pub mod env;
 pub mod rules;
 
 use std::collections::{BTreeMap, HashMap};
@@ -212,7 +213,10 @@ pub async fn push_workspace(
     let id = workspace.to_string();
     let layers = layer_snapshot(db, &id).await?;
     let secrets = runner_secrets(db, &id).await?;
-    runner.sync_config(workspace, layers, secrets).await?;
+    let env = env::effective(db, &id).await?.to_map();
+    runner
+        .sync_config(workspace, layers, secrets, Some(env))
+        .await?;
     Ok(())
 }
 

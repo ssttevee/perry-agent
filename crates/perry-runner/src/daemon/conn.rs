@@ -462,11 +462,15 @@ impl Core {
                 id,
                 layers,
                 secrets,
+                env,
             } => {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
                     core.state.extensions.clear();
+                    // A new environment makes the pi processes stale too: a new process is
+                    // the only way to change the environment of a process.
+                    let env_changed = core.state.env_settings.set(env);
                     let root = core.state.config.ws_root.clone();
                     let (result, changed) = tokio::task::spawn_blocking(move || {
                         let before = layer_ops::startup_files(&root);
@@ -477,7 +481,7 @@ impl Core {
                     .unwrap_or_else(|e| (Err(OpError::new("internal", e.to_string())), false));
                     // Mark the sessions before the answer: a prompt that follows the answer
                     // then starts a fresh process (an idle one restarts first).
-                    if changed {
+                    if changed || env_changed {
                         core.state.supervisor.config_changed();
                     }
                     let result = result.map(|()| RunnerToServer::Ack { id });
@@ -539,6 +543,7 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let config = &core.state.config;
+                    let env = core.state.env_settings.resolve();
                     let result = core
                         .state
                         .models
@@ -547,6 +552,7 @@ impl Core {
                             &config.agent_dir(),
                             std::path::Path::new(&cwd),
                             config.delegate_extension.as_deref(),
+                            &env,
                         )
                         .await
                         .map(|models| RunnerToServer::ModelsResult { id, models })
@@ -558,12 +564,14 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let config = &core.state.config;
+                    let env = core.state.env_settings.resolve();
                     let result = crate::slash_commands::cached(
                         &core.state.commands,
                         &config.pi_bin,
                         &config.agent_dir(),
                         std::path::Path::new(&cwd),
                         config.delegate_extension.as_deref(),
+                        &env,
                     )
                     .await
                     .map(|commands| RunnerToServer::CommandsResult { id, commands })
@@ -687,6 +695,7 @@ impl Core {
                         title: title.unwrap_or_default(),
                         created_by,
                         created_at: created_at.unwrap_or_default(),
+                        env: core.state.env_settings.resolve(),
                     };
                     let result = tokio::task::spawn_blocking(move || {
                         terminals.open_with(
@@ -1115,6 +1124,7 @@ impl Core {
         let config = &self.state.config;
         super::export_ops::ensure_dir(&config.ws_root).await;
         let session_env = build_session_env(config, env);
+        let owned_env: std::collections::BTreeSet<String> = session_env.keys().cloned().collect();
         let session_dir = config.session_dir();
         let mut session_file = pi_session_file.map(PathBuf::from);
         let mut pi_id = None;
@@ -1157,17 +1167,27 @@ impl Core {
                 self.state.discovery.clone(),
                 config.agent_dir().join("settings.json"),
             )),
-            // The delegate values win over `env`: the server cannot set the token.
-            env_hook: self.state.delegates.prepare_session_of(
-                session_id,
-                delegate,
-                side_chat_of
-                    .as_ref()
-                    .map(|side| crate::side_chat::SideChatLink {
-                        parent: side.parent_session_id,
-                        parent_file: side.parent_pi_session_file.as_ref().map(PathBuf::from),
-                        fork_entry_id: side.fork_entry_id.clone(),
-                    }),
+            // The environment settings come first, then `env`, then the delegate values: the
+            // server cannot set the token. The hook runs at each process start, so a restart
+            // gets the new settings.
+            env_hook: Some(
+                self.state.env_settings.hook(
+                    owned_env,
+                    self.state.delegates.prepare_session_of(
+                        session_id,
+                        delegate,
+                        side_chat_of
+                            .as_ref()
+                            .map(|side| crate::side_chat::SideChatLink {
+                                parent: side.parent_session_id,
+                                parent_file: side
+                                    .parent_pi_session_file
+                                    .as_ref()
+                                    .map(PathBuf::from),
+                                fork_entry_id: side.fork_entry_id.clone(),
+                            }),
+                    ),
+                ),
             ),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)

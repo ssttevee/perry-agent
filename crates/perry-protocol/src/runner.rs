@@ -440,10 +440,18 @@ pub enum ServerToRunner {
     /// `layers` is the full state. Each file has `content`. The runner removes every layer file
     /// that the list does not have. The runner writes `auth.json` and the git credentials from
     /// `secrets` and builds the agent dir in one plan.
+    ///
+    /// `env` is the effective environment of the workspace (design-v9 section 11): the instance
+    /// and workspace settings after the server replaced `{WORKSPACE}`. `${NAME}` is still in the
+    /// values; the runner expands it. The runner applies it to each new pi process and each new
+    /// terminal. `None` (a server that is older than WI-149) leaves the environment as it is.
+    /// `Some` of an empty map clears it. An older runner ignores the field.
     SyncConfig {
         id: RequestId,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<BTreeMap<String, String>>,
     },
     /// List the models that pi offers in `cwd`, with the thinking levels of each model. The
     /// runner starts a short, separate pi process for this. It never uses a live session.

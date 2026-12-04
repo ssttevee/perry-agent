@@ -844,6 +844,15 @@ impl AppState {
         {
             return Err(error("internal", err.to_string()));
         }
+        // The environment of the workspace goes with each command (design-v9 section 11.3). A
+        // failed read does not stop the command: it runs with the environment of the executor.
+        let env = match crate::layers::env::effective(&self.db, &workspace.to_string()).await {
+            Ok(merged) => merged.to_map(),
+            Err(err) => {
+                tracing::warn!(%err, "cannot read the environment settings; sending none");
+                Default::default()
+            }
+        };
         let params = ExecParams {
             workspace,
             session: session_id,
@@ -858,6 +867,7 @@ impl AppState {
                 timeout_s.min(MAX_TIMEOUT_SECS)
             },
             sync_back,
+            env,
         };
         match self.executors.accept(executor_id, params) {
             Ok(()) => Ok(info),
@@ -1088,6 +1098,13 @@ impl AppState {
                 }
                 other => other.into(),
             })?;
+        let env = match crate::layers::env::effective(&self.db, &workspace.to_string()).await {
+            Ok(merged) => merged.to_map(),
+            Err(err) => {
+                tracing::warn!(%err, "cannot read the environment settings; sending none");
+                Default::default()
+            }
+        };
         let opened = self
             .executor_request(executor, |id| ServerToExecutor::TerminalOpen {
                 id,
@@ -1099,6 +1116,7 @@ impl AppState {
                 title: Some(title.to_owned()),
                 created_by,
                 created_at: Some(created_at.to_owned()),
+                env: env.clone(),
             })
             .await;
         match opened {

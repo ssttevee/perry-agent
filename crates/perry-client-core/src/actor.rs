@@ -805,6 +805,10 @@ impl Conn<'_> {
                 // section 3), so an open links page loads its list again.
                 self.inner.notify_workspace_links(self.server, id);
             }
+            ServerMsg::EnvSettingsChanged { workspace_id } => {
+                self.inner
+                    .notify(crate::store::Change::EnvSettings(self.server, workspace_id));
+            }
             ServerMsg::WorkspaceLinksChanged { workspace_id } => {
                 self.inner.notify_workspace_links(self.server, workspace_id);
             }

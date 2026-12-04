@@ -121,6 +121,7 @@ pub enum Call {
         workspace: WorkspaceId,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        env: Option<std::collections::BTreeMap<String, String>>,
     },
     TerminalOpen {
         workspace: WorkspaceId,
@@ -1151,11 +1152,13 @@ impl RunnerClient for FakeRunner {
         workspace: WorkspaceId,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        env: Option<std::collections::BTreeMap<String, String>>,
     ) -> Result<(), RunnerError> {
         self.record(Call::SyncConfig {
             workspace,
             layers,
             secrets,
+            env,
         })?;
         let delay = self.lock().sync_delay;
         if !delay.is_zero() {

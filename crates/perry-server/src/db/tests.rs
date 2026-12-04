@@ -2,17 +2,17 @@
 
 use super::*;
 
-fn key() -> SecretsKey {
+pub(super) fn key() -> SecretsKey {
     SecretsKey::from_slice(&[7u8; 32]).unwrap()
 }
 
-async fn db() -> Db {
+pub(super) async fn db() -> Db {
     let db = Db::open_memory(key()).await.unwrap();
     db.migrate().await.unwrap();
     db
 }
 
-async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
+pub(super) async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
     db.upsert_user_from_oidc(OidcLogin {
         issuer: "https://auth.example".into(),
         sub: sub.into(),
@@ -24,7 +24,7 @@ async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
     .unwrap()
 }
 
-async fn workspace(db: &Db, slug: &str, owner: &User) -> Workspace {
+pub(super) async fn workspace(db: &Db, slug: &str, owner: &User) -> Workspace {
     db.create_workspace(NewWorkspace {
         slug: slug.into(),
         name: slug.to_uppercase(),
@@ -130,7 +130,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     assert_eq!(
         versions,
         vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143, 149
         ]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
@@ -1889,7 +1889,7 @@ async fn migration_0008_applies_after_0009() {
     assert_eq!(
         versions,
         vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143, 149
         ]
     );
     let counts: Vec<(String, i64)> =

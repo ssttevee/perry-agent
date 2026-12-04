@@ -26,6 +26,20 @@ Use any install mode: the Compose stack (`deploy/README.md`) or one container (`
    - Save. New sessions can use the models at once. An open session that is idle restarts its pi before the next prompt, so it sees a new key. A session that works now uses the change at the next prompt after its turn.
    - The page changes only the providers that you edit. The rest of `models.json` stays. Settings > workspace > Config files still has the raw editor. The providers of the Instance `models.json` apply to all workspaces. A provider in a workspace `models.json` with the same id replaces the Instance provider in that workspace. An admin sees the Instance providers on the workspace page, in the block "From the Instance".
 
+6. Set the environment of the workspace for the Rust tools. The dev workspace image has the tools, but it sets no variable (design v9 section 11). Add these environment settings to the workspace (`PUT /workspaces/{ws}/env`, or the page Settings > workspace > Environment when it exists), or to the instance when all workspaces need them:
+
+   | Name | Value |
+   |---|---|
+   | `CARGO_HOME` | `${PERRY_CACHE_DIR}/cargo` |
+   | `SCCACHE_DIR` | `${PERRY_CACHE_DIR}/sccache` |
+   | `SCCACHE_CACHE_SIZE` | `20G` |
+   | `RUSTC_WRAPPER` | `sccache` |
+   | `CARGO_INCREMENTAL` | `0` |
+
+   - `${PERRY_CACHE_DIR}` is `/ws/cache` in the workspace container, so the caches stay after a recreate. On an executor it is the cache folder of the workspace on that machine, so the same settings work there too. A machine that has no `sccache` can override a value in the `[env]` table of its `config.toml` (for example `RUSTC_WRAPPER = ''`).
+   - Perry itself sets only `XDG_CACHE_HOME=${PERRY_CACHE_DIR}/xdg` at the instance level.
+   - A change marks the idle pi processes stale. The next prompt starts a new process with the new values. Open terminals keep their old environment.
+
 The default workspace image has no Rust toolchains. You can use the dev workspace image (`perry-workspace-dev`, see `deploy/README.md`) as the image override of the workspace. Or you can run all builds on executors (section 1.3).
 
 ### 1.3 The executors

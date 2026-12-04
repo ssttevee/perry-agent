@@ -1,6 +1,6 @@
 # WI-149: Environment settings: server, runner and executor
 
-- Status: todo
+- Status: done
 - Wave: 48
 - Depends on: 140
 - Path: `crates/perry-server` (migration `0149_env_settings.sql`, the db code, the routes, the config push), `crates/perry-protocol` (REST types, the runner and executor messages), `crates/perry-runner` (the environment of pi processes, terminals and session commands, the expansion), `crates/perry-executor` (the environment of commands and terminals, the expansion), `docker/workspace-dev/Dockerfile`, `docs/dev-with-perry.md`, `docs/executors.md`, `docs/design.md`
@@ -26,3 +26,34 @@ Implement sections 11.1 to 11.5 and 11.7 of `docs/design-v9.md`: environment var
 - On the live server, a session shows `XDG_CACHE_HOME=/ws/cache/xdg`, and a `run_on` command on an executor shows its own expanded path.
 
 ## Log
+
+### Work log (implementation)
+
+What was done:
+
+- Migration `0149_env_settings.sql` (additive) with the instance default `XDG_CACHE_HOME=${PERRY_CACHE_DIR}/xdg`. The db code is in `db/env_settings.rs`. Each level has its own revision (`env_revisions`).
+- The merge with `{WORKSPACE}` and `{{WORKSPACE}}` is one pure function (`layers/env.rs`) with unit tests.
+- The REST types, the name rules and the shared `expand` function are in `perry-protocol` `env_settings.rs`. WI-150 can use them.
+- The routes of section 11.5 (`api/env_settings.rs`), the new right `ManageEnv` (owner or admin), the errors `invalid_name`, `reserved_name`, `value_too_long`, `too_many` and 409 `revision_conflict`. A change pushes the environment (all workspaces for the instance level).
+- The push: `sync_config` has the new optional field `env`. The runner keeps the map, expands `${NAME}` at each start of a pi process (also the short ones) and each new terminal, and sets `PERRY_CACHE_DIR=<ws root>/cache`. A changed map marks the idle pi processes stale.
+- The executor: `exec_start` and `terminal_open` have the new field `env`. The order is: executor environment, settings, `[env]` table, `PERRY_CACHE_DIR`. Windows paths use forward slashes in the expansion. A terminal now gets `PERRY_CACHE_DIR` too.
+- Section 11.7: the five tool variables left `docker/workspace-dev/Dockerfile`. `docs/dev-with-perry.md` shows them as workspace settings. `docs/executors.md`, `docs/design.md`, `docs/concepts.md` and `docs/design-v9.md` (section 11.8) are updated.
+- Tests: db (revisions, races, empty list), merge, expansion (protocol, runner, executor), the routes (rights, errors, revisions, push, pending), the daemon (new process, stale mark, same push, reserved names), a terminal in the runner and in the executor, the executor order, wire tests for old and new JSON.
+
+Not done:
+
+- The live acceptance check (`XDG_CACHE_HOME=/ws/cache/xdg` in a session and an expanded path from `run_on` on an executor). It needs a live server and executor.
+- The check on Linux and Windows (this run was on macOS only, as the task said).
+- The settings pages (WI-150).
+
+Decisions: see `docs/design-v9.md` section 11.8.
+
+Check on macOS: run with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` because the disk had 17 GB free.
+
+## Follow-ups
+
+- WI-150: the settings pages. Use the types of `perry-protocol` `env_settings.rs`.
+- The node discovery process of the pi extensions (`extensions.rs`) does not get the settings. Add them when a provider needs a variable there.
+- A runner or executor that is offline gets the map only at the next connect or command. A visible "pending" state per target is not built.
+- The `PUT` of a level replaces the whole list. A client that needs a single-variable change must read first. A `PATCH` route can follow when a client needs it.
+- Merge of `main` (WI-150): the WI-149 `env_settings.rs` is the one shared file (see `docs/design-v9.md` section 11.8). The settings pages can listen to `Change::EnvSettings` to reload when another user changes a level.

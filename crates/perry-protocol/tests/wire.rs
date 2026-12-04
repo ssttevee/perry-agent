@@ -410,6 +410,17 @@ fn server_msg_all_variants() {
         },
         json!({"type": "error", "code": "forbidden", "message": "no access"}),
     );
+    // The environment settings changed (design v9 section 11). `None` is the instance level.
+    check(
+        ServerMsg::EnvSettingsChanged {
+            workspace_id: Some(ws()),
+        },
+        json!({"type": "env_settings_changed", "workspace_id": WS}),
+    );
+    check(
+        ServerMsg::EnvSettingsChanged { workspace_id: None },
+        json!({"type": "env_settings_changed"}),
+    );
     check(ServerMsg::Pong, json!({"type": "pong"}));
 }
 
@@ -576,11 +587,38 @@ fn server_to_runner_all_variants() {
                     password: "t".into(),
                 }],
             },
+            env: None,
         },
         json!({"type": "sync_config", "id": 10,
                "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}],
                "secrets": {"provider_keys": {"anthropic": "k"},
                            "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}),
+    );
+    // The environment settings (WI-149): `None` is absent, an empty map is `{}`.
+    check(
+        ServerToRunner::SyncConfig {
+            id: RequestId(11),
+            layers: Vec::new(),
+            secrets: Default::default(),
+            env: Some(
+                [(
+                    "XDG_CACHE_HOME".to_owned(),
+                    "${PERRY_CACHE_DIR}/xdg".to_owned(),
+                )]
+                .into(),
+            ),
+        },
+        json!({"type": "sync_config", "id": 11, "layers": [], "secrets": {},
+               "env": {"XDG_CACHE_HOME": "${PERRY_CACHE_DIR}/xdg"}}),
+    );
+    check(
+        ServerToRunner::SyncConfig {
+            id: RequestId(12),
+            layers: Vec::new(),
+            secrets: Default::default(),
+            env: Some(Default::default()),
+        },
+        json!({"type": "sync_config", "id": 12, "layers": [], "secrets": {}, "env": {}}),
     );
     check(
         ServerToRunner::Ping { id: RequestId(9) },
@@ -2316,11 +2354,17 @@ fn server_to_executor_messages() {
             command: Some("cargo test".into()),
             timeout_s: 600,
             sync_back: true,
+            env: [(
+                "XDG_CACHE_HOME".to_owned(),
+                "${PERRY_CACHE_DIR}/xdg".to_owned(),
+            )]
+            .into(),
         },
         json!({"type": "exec_start", "id": 7, "workspace_id": WS, "session_id": SESSION,
                "bundle_chunks": 2, "snapshot": "abc123",
                "forced_files": [{"path": ".env", "data_base64": "QT0x"}],
-               "command": "cargo test", "timeout_s": 600, "sync_back": true}),
+               "command": "cargo test", "timeout_s": 600, "sync_back": true,
+               "env": {"XDG_CACHE_HOME": "${PERRY_CACHE_DIR}/xdg"}}),
     );
     // A sync only: no command, no forced files, no sync_back.
     check(
@@ -2334,6 +2378,7 @@ fn server_to_executor_messages() {
             command: None,
             timeout_s: 0,
             sync_back: false,
+            env: Default::default(),
         },
         json!({"type": "exec_start", "id": 8, "workspace_id": WS, "session_id": SESSION,
                "bundle_chunks": 0, "snapshot": "abc123", "timeout_s": 0}),
@@ -2373,10 +2418,12 @@ fn server_to_executor_messages() {
             title: Some("Terminal 1".into()),
             created_by: Some(user()),
             created_at: Some("2026-11-30T10:00:00Z".into()),
+            env: [("A".to_owned(), "1".to_owned())].into(),
         },
         json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
                "session_id": SESSION, "cols": 80, "rows": 24, "title": "Terminal 1",
-               "created_by": USER, "created_at": "2026-11-30T10:00:00Z"}),
+               "created_by": USER, "created_at": "2026-11-30T10:00:00Z",
+               "env": {"A": "1"}}),
     );
     check(
         S::TerminalOpen {
@@ -2389,6 +2436,7 @@ fn server_to_executor_messages() {
             title: None,
             created_by: None,
             created_at: None,
+            env: Default::default(),
         },
         json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
                "session_id": SESSION, "cols": 80, "rows": 24}),

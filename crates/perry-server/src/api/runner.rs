@@ -491,6 +491,7 @@ pub trait RunnerClient: Send + Sync + 'static {
         _workspace: WorkspaceId,
         _layers: Vec<LayerFile>,
         _secrets: RunnerSecrets,
+        _env: Option<std::collections::BTreeMap<String, String>>,
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unavailable(
             "this runner client cannot sync the config".to_owned(),

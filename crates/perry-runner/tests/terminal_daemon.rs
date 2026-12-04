@@ -324,3 +324,61 @@ impl Fixture {
         self.daemon.terminals()
     }
 }
+
+#[tokio::test]
+async fn a_new_terminal_gets_the_environment_settings_and_an_open_one_keeps_its_own() {
+    let mut f = fixture().await;
+    let env = |value: &str| {
+        Some(std::collections::BTreeMap::from([
+            (
+                "MY_SETTING".to_owned(),
+                format!("{value}-${{PERRY_CACHE_DIR}}"),
+            ),
+            ("PERRY_TEST_RESERVED".to_owned(), "x".to_owned()),
+        ]))
+    };
+    f.client
+        .sync_config(Vec::new(), Default::default(), env("one"))
+        .await
+        .unwrap();
+    let (first, second, session) = (TerminalId::new(), TerminalId::new(), SessionId::new());
+    f.client
+        .terminal_open(first, session, "/".into(), 80, 24)
+        .await
+        .unwrap();
+    let replay = f.client.terminal_subscribe(first).await.unwrap();
+    let mut bytes = replay.data;
+    let cache = f._dir.path().join("cache").display().to_string();
+    f.client
+        .terminal_input(first, b"echo [$MY_SETTING][$PERRY_TEST_RESERVED]\n")
+        .unwrap();
+    read_until(&mut f.events, first, 0, &mut bytes, |t| {
+        t.contains(&format!("[one-{cache}][]\r\n"))
+    })
+    .await;
+    // A change does not reach the open terminal. A new terminal gets it.
+    f.client
+        .sync_config(Vec::new(), Default::default(), env("two"))
+        .await
+        .unwrap();
+    f.client
+        .terminal_input(first, b"echo again-[$MY_SETTING]\n")
+        .unwrap();
+    read_until(&mut f.events, first, 0, &mut bytes, |t| {
+        t.contains(&format!("again-[one-{cache}]\r\n"))
+    })
+    .await;
+    f.client
+        .terminal_open(second, session, "/".into(), 80, 24)
+        .await
+        .unwrap();
+    let replay = f.client.terminal_subscribe(second).await.unwrap();
+    let mut bytes = replay.data;
+    f.client
+        .terminal_input(second, b"echo new-[$MY_SETTING]\n")
+        .unwrap();
+    read_until(&mut f.events, second, 0, &mut bytes, |t| {
+        t.contains(&format!("new-[two-{cache}]\r\n"))
+    })
+    .await;
+}

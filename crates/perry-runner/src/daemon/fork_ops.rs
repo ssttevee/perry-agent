@@ -64,6 +64,7 @@ pub(super) async fn fork(
     tokio::fs::create_dir_all(&session_dir)
         .await
         .map_err(|e| OpError::new("io_error", e.to_string()))?;
+    let owned_env: std::collections::BTreeSet<String> = session_env.keys().cloned().collect();
     let config = SessionConfig {
         cwd: PathBuf::from(cwd),
         env: session_env,
@@ -79,7 +80,10 @@ pub(super) async fn fork(
             state.discovery.clone(),
             state.config.agent_dir().join("settings.json"),
         )),
-        env_hook: state.delegates.prepare_session_of(session_id, false, None),
+        env_hook: Some(state.env_settings.hook(
+            owned_env,
+            state.delegates.prepare_session_of(session_id, false, None),
+        )),
     };
     let sup = &state.supervisor;
     if let Err(e) = sup.create_session(&key, config).await {

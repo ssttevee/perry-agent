@@ -117,15 +117,11 @@ RUN set -eu; \
     check node-major "$(want node | cut -d. -f1)" "$(node --version | sed 's/^v//' | cut -d. -f1)"; \
     rm /tmp/mise.toml
 
-# The caches are on the data volume (/ws), so they stay after the container is created again.
-# CARGO_HOME holds the registry and the git checkouts. sccache holds the compiled objects.
+# The image sets no cache variable. The cache folder is PERRY_CACHE_DIR (/ws/cache, on the data
+# volume, so it stays after the container is created again). The tool variables (CARGO_HOME,
+# SCCACHE_DIR and so on) are environment settings of the workspace: see docs/dev-with-perry.md.
 # The runner runs pi as root, so the files that the agent writes belong to root, as the cache does.
-ENV CARGO_HOME=/ws/cache/cargo \
-    SCCACHE_DIR=/ws/cache/sccache \
-    SCCACHE_CACHE_SIZE=20G \
-    RUSTC_WRAPPER=sccache \
-    CARGO_INCREMENTAL=0 \
-    ZIG=/usr/local/bin/zig
+ENV ZIG=/usr/local/bin/zig
 
 ARG VERSION=dev
 ARG REVISION=unknown

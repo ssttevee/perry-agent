@@ -1402,6 +1402,55 @@ async fn a_change_of_the_workspace_links_sends_workspace_links_changed_to_both_w
 }
 
 #[tokio::test]
+async fn a_change_of_the_environment_settings_sends_env_settings_changed() {
+    let mut h = harness().await;
+    let admin = h.user("admin", true).await;
+    let alice = h.user("alice", false).await;
+    let stranger = h.user("stranger", false).await;
+    let a = h.workspace(&alice, "perry").await;
+    let other = h.workspace(&stranger, "other").await;
+    let mut member = h.ws(&alice).await;
+    let mut outsider = h.ws(&stranger).await;
+    member.subscribe(&[&format!("workspace:{a}")]).await;
+    outsider.subscribe(&[&format!("workspace:{other}")]).await;
+
+    // A workspace change goes to the watchers of that workspace only.
+    let r = h
+        .call(
+            Some(&alice),
+            Method::PUT,
+            &format!("/workspaces/{a}/env"),
+            Some(json!({"items": [{"name": "A", "value": "1"}], "revision": 0})),
+        )
+        .await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    match member.next().await {
+        ServerMsg::EnvSettingsChanged { workspace_id } => {
+            assert_eq!(workspace_id.map(|w| w.to_string()), Some(a.clone()));
+        }
+        other => panic!("unexpected message: {other:?}"),
+    }
+    assert!(outsider.quiet().await);
+
+    // An instance change goes to all connections, with no workspace.
+    let r = h
+        .call(
+            Some(&admin),
+            Method::PUT,
+            "/config/global/env",
+            Some(json!({"items": [], "revision": 0})),
+        )
+        .await;
+    assert_eq!(r.0, StatusCode::OK, "{}", r.1);
+    for ws in [&mut member, &mut outsider] {
+        assert!(matches!(
+            ws.next().await,
+            ServerMsg::EnvSettingsChanged { workspace_id: None }
+        ));
+    }
+}
+
+#[tokio::test]
 async fn removed_member_stops_getting_events() {
     let mut h = harness().await;
     let alice = h.user("alice", false).await;

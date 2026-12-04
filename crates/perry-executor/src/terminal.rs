@@ -18,7 +18,7 @@ use perry_protocol::{RequestId, SessionId, TerminalExitReason, TerminalId, Works
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::conn::Tx;
-use crate::exec::ShellSpec;
+use crate::exec::{ChildEnv, ShellSpec};
 
 /// The number of output bytes that a terminal keeps for a replay.
 pub const REPLAY_BYTES: usize = 512 * 1024;
@@ -114,6 +114,7 @@ impl Terminals {
         session_id: SessionId,
         cols: u16,
         rows: u16,
+        env: &ChildEnv,
     ) -> Result<(), TerminalError> {
         if !size_is_valid(cols, rows) {
             return Err(TerminalError::new("invalid_size", "bad terminal size"));
@@ -126,7 +127,7 @@ impl Terminals {
             mut child,
             mut reader,
             mut writer,
-        } = spawn_pty(shell, checkout, cols, rows)?;
+        } = spawn_pty(shell, checkout, cols, rows, env)?;
         let killer = child.clone_killer();
         let (input_tx, input_rx) = std_mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
         let term = Arc::new(Terminal {
@@ -359,6 +360,7 @@ pub fn spawn_pty(
     cwd: &Path,
     cols: u16,
     rows: u16,
+    env: &ChildEnv,
 ) -> Result<SpawnedPty, TerminalError> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -376,8 +378,15 @@ pub fn spawn_pty(
     let mut cmd = CommandBuilder::new(&program);
     cmd.args(&args);
     cmd.cwd(cwd);
+    // The order is the same as for a command: the settings, then `[env]`, then the cache dir.
+    for (key, value) in &env.settings {
+        cmd.env(key, value);
+    }
     for (key, value) in shell.child_env() {
         cmd.env(key, value);
+    }
+    if let Some(cache) = &env.cache_dir {
+        cmd.env(crate::config::CACHE_ENV, crate::exec::cache_dir_env(cache));
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
