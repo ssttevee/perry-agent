@@ -182,13 +182,13 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-142](WI-142-discovered-model-metadata.md) | Metadata of discovered models from the pi catalog | 46 | 141 | done |
 | [WI-143](WI-143-workspace-links-server.md) | Workspace links: server, runner and tools | 47 | – | done |
 | [WI-144](WI-144-workspace-links-ui.md) | Workspace links: settings page and message label | 47 | – | done |
-| [WI-145](WI-145-sqlite-lock-contention.md) | "database is locked" during a large import | 47 | – | todo |
+| [WI-145](WI-145-sqlite-lock-contention.md) | "database is locked" during a large import | 47 | – | done |
 | [WI-146](WI-146-linked-read-search.md) | Read and search across linked workspaces | 47 | 143 | done |
-| [WI-147](WI-147-cross-workspace-thread-links.md) | Thread links across workspaces: server and tools | 48 | 146 | todo |
-| [WI-148](WI-148-cross-workspace-link-picker.md) | Thread links across workspaces: link picker and chips | 48 | – | todo |
+| [WI-147](WI-147-cross-workspace-thread-links.md) | Thread links across workspaces: server and tools | 48 | 146 | done |
+| [WI-148](WI-148-cross-workspace-link-picker.md) | Thread links across workspaces: link picker and chips | 48 | – | done |
 | [WI-149](WI-149-env-settings-server.md) | Environment settings: server, runner and executor | 48 | 140 | todo |
 | [WI-150](WI-150-env-settings-ui.md) | Environment settings: settings pages | 48 | – | todo |
-| [WI-151](WI-151-own-workspace-read.md) | read_thread reads and searches all sessions of the own workspace | 48 | 146, 147 | todo |
+| [WI-151](WI-151-own-workspace-read.md) | read_thread reads and searches all sessions of the own workspace | 48 | 146, 147 | done |
 
 ## Backlog (not yet in a wave)
 

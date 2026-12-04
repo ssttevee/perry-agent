@@ -33,6 +33,10 @@ Implement section 9.6 of `docs/design-v9.md`. Today the own-workspace reads and 
 - Codex plan: used, except one point. Codex said that the runner must send reads of related threads to the server too. I did not do this (see the open decision in section 9.6).
 - Codex review: two low findings (stale text in section 9.5 and a comment in `threads.ts`). Both fixed.
 
+### Orchestrator checks after the merge
+
+- `main` at `417c3cba` (WI-145 to WI-148 and WI-151 merged): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Open decision: a related thread of the own workspace is read live by the runner without a new `View` check. To close it, the runner must send every read to the server and lose the live read of a running thread.

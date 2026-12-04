@@ -53,6 +53,10 @@ Implement section 9 of `docs/design-v9.md`: an agent can read the transcript of 
 - Review by Codex (`gpt-6.1-terra`, high): 4 findings in the first review (own hits that `read_thread` cannot open; the time budget only between files; sessions without a file used up the row limit; a bad query passed for an empty scope), all fixed. The second review found that the JSON parse blocked a worker inside a file: fixed with `spawn_blocking`.
 - The runner test fixture of `perry-runner/tests/threads.rs` now answers the new requests. A thread outside the readable set is no longer refused by the runner alone: the server decides, and it refuses.
 
+### Orchestrator checks after the merge
+
+- `main` at `417c3cba` (WI-145 to WI-148 and WI-151 merged): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Open decision for the user: allow `read_thread` (and so the own search) for all sessions of the own workspace that the user can view. Today the readable set limits the model to its parent chain, its children and the linked threads (`docs/design.md` section 9.2.3).

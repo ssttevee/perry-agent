@@ -48,6 +48,10 @@ Decisions:
 - The own workspace group has a heading only when a linked group has a match.
 - A click on a chip of another workspace works only when the thread is in the snapshot ("if the client can show it"). Else the chip is plain text.
 
+### Orchestrator checks after the merge
+
+- `main` at `417c3cba` (WI-145 to WI-148 and WI-151 merged): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - WI-147: fill `workspace_id` and `workspace_name` in `Session.links` and in `perry_thread_links` for a target in another workspace, and answer 400 `not_linked`.

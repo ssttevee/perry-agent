@@ -32,6 +32,10 @@ Implement sections 10.1 to 10.3 of `docs/design-v9.md`: a prompt can link a thre
 - Review (Codex, `gpt-6.1-terra`, high): the workspace read in `begin_delivery` ran after the link rows were written. Fixed: it runs before. Not changed: `Session.links` shows the title of a target to every viewer of the session (see the open decision in `docs/design-v9.md` section 10.5). A second short review found that the doc text claimed "no new leak". The view shows current values and the transcript shows old values. The doc text is corrected.
 - Checks: `scripts/check-all.sh` passed on macOS (this Mac). Linux and Windows were not run, as the task said (no `run_on`). The live test (Perry prompt links a Fabrum thread) was not run: no live server here.
 
+### Orchestrator checks after the merge
+
+- `main` at `417c3cba` (WI-145 to WI-148 and WI-151 merged): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Run the live acceptance test: a Perry prompt links a Fabrum thread and the agent reads it.

@@ -71,6 +71,10 @@ A second try of the same upload worked. So two problems exist:
 
 - Codex found one problem: the wait test did not prove that the writer reached the lock before the holder committed. I added a start signal to that test and the `begin_write_takes_the_write_lock_at_once` test.
 
+### Orchestrator checks after the merge
+
+- `main` at `417c3cba` (WI-145 to WI-148 and WI-151 merged): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Add timing logs for the pool acquire, the `BEGIN IMMEDIATE` wait and the commit, to find the cause of the long waits on the live server.
