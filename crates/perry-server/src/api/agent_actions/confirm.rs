@@ -77,6 +77,8 @@ pub enum PasswordReply {
     Text(SecretText),
     /// The user cancelled the dialog.
     Cancelled,
+    /// The session or the connection ended.
+    Closed,
 }
 
 /// What a waiter waits for.
@@ -110,7 +112,7 @@ impl Waiter {
             let _ = tx.send(Verdict::Cancelled);
         }
         if let Some(tx) = self.text_tx.take() {
-            let _ = tx.send(PasswordReply::Cancelled);
+            let _ = tx.send(PasswordReply::Closed);
         }
     }
 }
@@ -545,7 +547,7 @@ pub async fn ask_password(
     let outcome = match tokio::time::timeout(wait, rx).await {
         Ok(Ok(PasswordReply::Text(text))) => PasswordOutcome::Text(text),
         Ok(Ok(PasswordReply::Cancelled)) => PasswordOutcome::Cancelled,
-        Ok(Err(_)) => PasswordOutcome::Closed,
+        Ok(Ok(PasswordReply::Closed) | Err(_)) => PasswordOutcome::Closed,
         Err(_) => PasswordOutcome::Timeout,
     };
     // A cancel that came after the answer wins: the connection or the session is gone.

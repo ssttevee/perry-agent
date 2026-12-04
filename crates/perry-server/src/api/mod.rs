@@ -52,6 +52,8 @@ mod schedules;
 mod secrets;
 pub(crate) mod sessions;
 mod ssh_keys;
+#[cfg(test)]
+mod ssh_tests;
 mod ssh_unlock;
 pub(crate) mod side_chats;
 mod state;
