@@ -31,7 +31,7 @@
 //! `O_NOFOLLOW`, so a link that replaces a folder during the run cannot lead out of `$HOME`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use perry_protocol::dotfiles::{self as rules, DotfileEntry};
 use serde::{Deserialize, Serialize};
@@ -298,6 +298,8 @@ pub fn sync(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     struct Env {
