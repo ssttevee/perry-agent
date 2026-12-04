@@ -192,24 +192,10 @@ pub const WORKSPACE_MESSAGE_COMMAND_KEY: &str = "perry_workspace_message";
 /// The name of the extension command that the prompt of a workspace message runs.
 pub const WORKSPACE_MESSAGE_COMMAND: &str = "perry-workspace-message";
 
-/// The `customType` of the custom message that holds a message from a linked workspace.
-pub const WORKSPACE_MESSAGE_CUSTOM_TYPE: &str = "perry-workspace-message";
-
-/// The `details` of the custom message `perry-workspace-message`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceMessageDetails {
-    pub from_workspace_id: WorkspaceId,
-    pub from_workspace_name: String,
-    pub from_session_id: SessionId,
-    /// The title of the sender session. Missing when it has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_title: Option<String>,
-    /// The id of the user for whom the message was sent.
-    pub sent_by: UserId,
-}
+pub use crate::workspace_links::{WORKSPACE_MESSAGE_CUSTOM_TYPE, WorkspaceMessageDetails};
 
 /// One message from a linked workspace, as the extension tells pi about it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceMessageContext {
     /// Unique for each message. The extension command names the context with it.
     pub delivery_id: String,

@@ -1362,7 +1362,7 @@ async fn workspace_updates_carry_the_role_of_each_subscriber() {
 }
 
 #[tokio::test]
-async fn a_change_of_the_workspace_links_sends_workspace_updated_to_both_workspaces() {
+async fn a_change_of_the_workspace_links_sends_workspace_links_changed_to_both_workspaces() {
     let mut h = harness().await;
     let alice = h.user("alice", false).await;
     let bob = h.user("bob", false).await;

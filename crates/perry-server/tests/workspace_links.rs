@@ -823,7 +823,10 @@ async fn a_message_to_an_idle_target_is_a_prompt_with_the_message_and_the_user()
     assert_eq!(ctx["details"]["from_workspace_name"], "Perry");
     assert_eq!(ctx["details"]["from_session_id"], json!(sender));
     assert_eq!(ctx["details"]["from_title"], "Work");
-    assert_eq!(ctx["details"]["sent_by"], json!(h.owner));
+    assert_eq!(
+        ctx["details"]["sent_by"],
+        json!({"id": h.owner, "name": "owner"})
+    );
     // The prompt record names the user of the message, and the message is counted.
     let rows = h.db.list_session_prompts(&target).await.unwrap();
     let last = rows.last().unwrap();

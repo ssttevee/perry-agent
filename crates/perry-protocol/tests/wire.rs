@@ -6,6 +6,7 @@ use perry_protocol::executor;
 use perry_protocol::rest::*;
 use perry_protocol::runner::*;
 use perry_protocol::terminal::{TerminalResizeAt, TerminalSize};
+use perry_protocol::workspace_links::*;
 use perry_protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -3001,8 +3002,8 @@ const WS2: &str = "018f6b2e-7c3f-7000-8000-00000000000a";
 #[test]
 fn workspace_link_rest_types() {
     let link = WorkspaceLink {
-        id: LINK.parse().unwrap(),
-        workspace: WorkspaceLinkWorkspace {
+        id: LINK.to_owned(),
+        workspace: LinkedWorkspace {
             id: WS2.parse().unwrap(),
             name: "Fabrum".into(),
             slug: "fabrum".into(),
@@ -3013,10 +3014,7 @@ fn workspace_link_rest_types() {
     let json = json!({"id": LINK, "workspace": {"id": WS2, "name": "Fabrum", "slug": "fabrum"},
         "created_by": USER, "created_at": "2026-12-04T10:00:00.000Z"});
     check(link.clone(), json.clone());
-    check(
-        WorkspaceLinkList { items: vec![link] },
-        json!({"items": [json]}),
-    );
+    check(List { items: vec![link] }, json!({"items": [json]}));
     check(
         CreateWorkspaceLinkRequest {
             workspace_id: WS2.parse().unwrap(),
@@ -3098,13 +3096,13 @@ fn workspace_link_runner_messages() {
                 from_workspace_id: WS.parse().unwrap(),
                 from_workspace_name: "Perry".into(),
                 from_session_id: SESSION.parse().unwrap(),
-                from_title: Some("Work".into()),
-                sent_by: USER.parse().unwrap(),
+                from_title: "Work".into(),
+                sent_by: Some(json!({"id": USER, "name": "Ann"})),
             },
             deliver_as: Some(WorkspaceMessageDelivery::FollowUp),
         },
         json!({"delivery_id": "d1", "content": "text", "details": {"from_workspace_id": WS,
             "from_workspace_name": "Perry", "from_session_id": SESSION, "from_title": "Work",
-            "sent_by": USER}, "deliver_as": "follow_up"}),
+            "sent_by": {"id": USER, "name": "Ann"}}, "deliver_as": "follow_up"}),
     );
 }

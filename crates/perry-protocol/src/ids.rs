@@ -118,10 +118,6 @@ id_type!(
     ExecutorId
 );
 id_type!(
-    /// ID of a link between two workspaces (design-v9).
-    WorkspaceLinkId
-);
-id_type!(
     /// ID of a terminal (a shell on a PTY in a runner).
     TerminalId
 );

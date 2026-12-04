@@ -2,8 +2,8 @@
 //!
 //! # Routes
 //!
-//! `GET`, `POST` and `DELETE` on `/workspaces/{ws}/links`. A change sends `workspace_updated` for
-//! both workspaces, so that open settings pages update.
+//! `GET`, `POST` and `DELETE` on `/workspaces/{ws}/links`. A change sends `workspace_links_changed`
+//! to the members of both workspaces, so that open settings pages update.
 //!
 //! # Runner requests
 //!
@@ -25,14 +25,15 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use perry_protocol::rest::{
-    CreateWorkspaceLinkRequest, List, WorkspaceLink, WorkspaceLinkWorkspace,
-};
+use perry_protocol::rest::List;
 use perry_protocol::runner::{
     LinkedSession, LinkedWorkspaceSessions, MessageMode, RunnerResponse, WORKSPACE_MESSAGE_COMMAND,
-    WorkspaceMessageContext, WorkspaceMessageDelivery, WorkspaceMessageDetails,
+    WorkspaceMessageContext, WorkspaceMessageDelivery,
 };
-use perry_protocol::{self as p, SessionId, WorkspaceId, WorkspaceLinkId};
+use perry_protocol::workspace_links::{
+    CreateWorkspaceLinkRequest, LinkedWorkspace, WorkspaceLink, WorkspaceMessageDetails,
+};
+use perry_protocol::{self as p, SessionId, WorkspaceId};
 
 use super::error::{ApiErr, ApiResult};
 use super::extract::{Auth, Body, Path};
@@ -55,8 +56,8 @@ const NAME_MAX: usize = 120;
 
 fn link_view(row: &WorkspaceLinkRow, other: &db::Workspace) -> ApiResult<WorkspaceLink> {
     Ok(WorkspaceLink {
-        id: mapping::id::<WorkspaceLinkId>(&row.id)?,
-        workspace: WorkspaceLinkWorkspace {
+        id: row.id.clone(),
+        workspace: LinkedWorkspace {
             id: mapping::id(&other.id)?,
             name: other.name.clone(),
             slug: other.slug.clone(),
@@ -142,13 +143,13 @@ pub async fn create(
 pub async fn delete(
     State(st): State<AppState>,
     Auth(user): Auth,
-    Path((ws, id)): Path<(WorkspaceId, WorkspaceLinkId)>,
+    Path((ws, id)): Path<(WorkspaceId, String)>,
 ) -> ApiResult<StatusCode> {
     let ws_id = ws.to_string();
     st.authorize(&user, &ws_id, Action::View).await?;
     let row = st
         .db
-        .get_workspace_link(&id.to_string())
+        .get_workspace_link(&id)
         .await?
         .filter(|row| row.other(&ws_id).is_some())
         .ok_or_else(|| ApiErr::not_found("link"))?;
@@ -172,13 +173,19 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Tell the members of both workspaces that their links changed, so that open settings pages
+/// reload (`ServerMsg::WorkspaceLinksChanged`).
 async fn publish_both(st: &AppState, row: &WorkspaceLinkRow) {
+    use perry_protocol::client_ws::ServerMsg;
     for id in [&row.workspace_a, &row.workspace_b] {
-        match st.db.get_workspace(id).await {
-            Ok(Some(workspace)) => st.publish_workspace_updated(&workspace).await,
-            Ok(None) => {}
-            Err(err) => tracing::warn!(%err, "cannot read a workspace to publish a link change"),
-        }
+        let Ok(workspace_id) = mapping::id::<WorkspaceId>(id) else {
+            continue;
+        };
+        st.hub.publish(
+            workspace_id,
+            &[perry_protocol::Topic::Workspace(workspace_id)],
+            &ServerMsg::WorkspaceLinksChanged { workspace_id },
+        );
     }
 }
 
@@ -425,8 +432,12 @@ pub(crate) async fn message_session(
         from_workspace_id: mapping::id(&from_ws.id)?,
         from_workspace_name: from_ws.name.clone(),
         from_session_id: mapping::id(&sender.id)?,
-        from_title: sender.title.clone(),
-        sent_by: mapping::id(&user.id)?,
+        from_title: sender
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled".to_owned()),
+        sent_by: Some(serde_json::json!({"id": user.id, "name": user_label(&user)})),
     };
     match deliver(
         st,

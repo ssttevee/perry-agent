@@ -41,7 +41,7 @@ workspace_messages(id, link_id, from_session_id, to_session_id, sent_by, created
 | `POST /workspaces/{ws}/links` `{workspace_id}` | owner of both, or admin | 201 with the link. 400 `self_link`, 404 for a workspace that the caller cannot see, 409 `already_linked`. |
 | `DELETE /workspaces/{ws}/links/{id}` | owner of either workspace, or admin | 204 |
 
-A change sends `workspace_updated` (or a new `workspace_links_changed` event) to the members of both workspaces, so open settings pages update.
+A change sends `workspace_links_changed` to the members of both workspaces, so open settings pages update.
 
 ## 4. The tools
 
@@ -83,8 +83,8 @@ How the message reaches pi (WI-143): pi has no RPC command for a custom message,
 
 ### 5.1 Decisions of WI-143
 
-- `sent_by` in `details` is the id of the user (not the name). The header text has the name.
-- The event of a change is `workspace_updated` for both workspaces. There is no new event, so an old client works.
+- `details.sent_by` is the object `{id, name}` of the user (the id of the user and the display name). `details.from_title` is a string: "Untitled" when the sender has no title. The types are in `perry-protocol/src/workspace_links.rs` (WI-144).
+- The event of a change is `workspace_links_changed {workspace_id}` (`ServerMsg::WorkspaceLinksChanged`), sent to the members of each of the two workspaces. An old client skips it.
 - Errors of `message_session` (runner response codes): `not_found` (a session), `conflict` (an archived target or workspace), `invalid_request` (empty or long text, the same workspace), `forbidden` (no link, or the user cannot use sessions in the target workspace) and `rate_limited`. The text is at most 100 KiB.
 - The server records the message before the send (the record is the count, and SQLite makes the check and the record one step). A send that fails removes the record again. A lost answer after pi took the message can also remove it, so the count can be low by one in that case.
 - `mode` `follow_up` works as `auto`. A target is running when its status is `running` or `waiting_ui`. The status that the answer shows is the status of the target before the message.

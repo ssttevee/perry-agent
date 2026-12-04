@@ -132,8 +132,8 @@ pub fn query_value(query: Option<&str>, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use perry_protocol::WorkspaceId;
     use perry_protocol::runner::WorkspaceMessageDetails;
-    use perry_protocol::{UserId, WorkspaceId};
     use serde_json::json;
 
     fn context(id: &str) -> WorkspaceMessageContext {
@@ -144,8 +144,8 @@ mod tests {
                 from_workspace_id: WorkspaceId::new(),
                 from_workspace_name: "Perry".into(),
                 from_session_id: SessionId::new(),
-                from_title: None,
-                sent_by: UserId::new(),
+                from_title: "Work".into(),
+                sent_by: None,
             },
             deliver_as: None,
         }

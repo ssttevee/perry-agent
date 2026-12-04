@@ -525,7 +525,7 @@ GET|PATCH|DELETE  /workspaces/{ws}
 POST              /workspaces/{ws}/recreate      admin only; new runner container, same volumes
                                                  (Workspace has `runner_image_outdated?: bool` from the last image check)
 GET|POST          /workspaces/{ws}/links         {items: [WorkspaceLink]} / link another workspace {workspace_id}; View / owner of both, or admin
-                                                 (400 `self_link`, 404 unseen workspace, 409 `already_linked`; sends `workspace_updated` for both)
+                                                 (400 `self_link`, 404 unseen workspace, 409 `already_linked`; sends `workspace_links_changed` to both)
 DELETE            /workspaces/{ws}/links/{id}    owner of either workspace, or admin; 204
 GET|POST          /workspaces/{ws}/members
 PATCH|DELETE      /workspaces/{ws}/members/{user}
