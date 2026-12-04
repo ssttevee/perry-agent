@@ -59,9 +59,9 @@ test("the tool text names all actions, the project rule and the privacy rule", (
   assert.equal(SCHEDULE_PARAMETERS.additionalProperties, false);
 });
 
-test("the arguments drop empty values, and only update keeps a null of model and branch", () => {
-  const params = { action: "update", schedule: "x", name: undefined, prompt: null, model: null, branch: null };
-  assert.deepEqual(buildArgs("update", params), { schedule: "x", model: null, branch: null });
+test("the arguments drop empty values, and only update keeps a null", () => {
+  const params = { action: "update", schedule: "x", name: undefined, project: null, model: null, branch: null };
+  assert.deepEqual(buildArgs("update", params), { schedule: "x", project: null, model: null, branch: null });
   assert.deepEqual(buildArgs("create", { action: "create", name: "n", model: null, branch: null }), { name: "n" });
 });
 

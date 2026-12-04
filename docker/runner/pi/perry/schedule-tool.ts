@@ -18,9 +18,6 @@ export const SCHEDULE_ACTIONS = ["list", "get", "create", "update", "delete", "r
 /** The longest wait for the server: the confirmation (10 minutes) and one more minute. */
 export const ACTION_TIMEOUT_MS = 11 * 60 * 1000;
 
-/** `update` can clear these fields with `null`. For all other fields and actions, `null` is dropped. */
-const CLEARABLE = ["model", "branch"] as const;
-
 type Env = Record<string, string | undefined>;
 
 export interface ScheduleToolConfig {
@@ -171,13 +168,15 @@ export function formatResult(action: string, result: any): string {
   return JSON.stringify(result ?? {}, null, 2);
 }
 
-/** The arguments for the server. Empty values are dropped. Only `update` keeps a `null` of model and branch. */
+/** The arguments for the server. Empty values are dropped. Only `update` keeps a `null`. */
 export function buildArgs(action: string, params: any): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(params ?? {})) {
     if (key === "action" || value === undefined) continue;
     if (value === null) {
-      if (action === "update" && (CLEARABLE as readonly string[]).includes(key)) args[key] = null;
+      // An update sends each null. The server clears model and branch, and refuses the other
+      // fields, so a refused field cannot pass without a sign. Other actions drop a null.
+      if (action === "update") args[key] = null;
       continue;
     }
     args[key] = value;

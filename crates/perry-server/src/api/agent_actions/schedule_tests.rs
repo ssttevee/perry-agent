@@ -654,3 +654,86 @@ async fn the_run_of_a_private_schedule_is_a_private_session() {
     h.ok(&s, "delete", json!({"schedule": sid})).await;
     assert!(h.schedule_row(&sid).await.is_none());
 }
+
+// ---- the checks between plan and execute ----
+
+#[tokio::test]
+async fn project_id_is_not_an_argument() {
+    let h = H::new().await;
+    let s = h.session(&h.ann, false).await;
+    let sid = id(&h.ok(&s, "create", h.args("Nightly")).await);
+    let mut args = h.args("Other");
+    args.as_object_mut().unwrap().remove("project");
+    args["project_id"] = json!(h.project);
+    assert_eq!(h.code(&s, "create", args).await, "invalid_input");
+    assert_eq!(
+        h.code(
+            &s,
+            "update",
+            json!({"schedule": sid, "project_id": h.project})
+        )
+        .await,
+        "invalid_input"
+    );
+}
+
+#[tokio::test]
+async fn execute_fails_when_the_target_changed_after_the_plan() {
+    let h = H::new().await;
+    let s = h.session(&h.ann, false).await;
+    let sid = id(&h.ok(&s, "create", h.args("Nightly")).await);
+    let row = h.schedule_row(&sid).await.unwrap();
+    let plan = super::plan_for(&row, "t", "m".to_owned());
+    assert_eq!(plan.data["revision"].as_i64(), Some(row.edit_revision));
+    super::check_identity(&plan, &row).unwrap();
+    // Another owner, another privacy or another workspace is a conflict.
+    let mut other = row.clone();
+    other.private = true;
+    assert_eq!(
+        super::check_identity(&plan, &other).unwrap_err().code,
+        "conflict"
+    );
+    let mut other = row.clone();
+    other.created_by = h.bob.clone();
+    assert_eq!(
+        super::check_identity(&plan, &other).unwrap_err().code,
+        "conflict"
+    );
+    let mut other = row.clone();
+    other.workspace_id = "other".to_owned();
+    assert_eq!(
+        super::check_identity(&plan, &other).unwrap_err().code,
+        "conflict"
+    );
+    // A change of the revision after the plan: the route refuses the stale `If-Match`.
+    // The tool sends the revision of the plan, so an edit in between gives a conflict.
+    h.ok(&s, "update", json!({"schedule": sid, "name": "Edited"}))
+        .await;
+    let newer = h.schedule_row(&sid).await.unwrap();
+    assert_eq!(newer.edit_revision, row.edit_revision + 1);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::IF_MATCH,
+        row.edit_revision.to_string().parse().unwrap(),
+    );
+    let user = AuthenticatedUser {
+        user_id: h.ann.clone(),
+        is_admin: false,
+        method: AuthMethod::Dev,
+    };
+    let req = serde_json::from_value(json!({"name": "Stale"})).unwrap();
+    let err = crate::api::schedules::update(
+        axum::extract::State(h.state.clone()),
+        crate::api::extract::Auth(user),
+        crate::api::extract::Path(sid.parse().unwrap()),
+        headers,
+        crate::api::extract::Body(req),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        h.schedule_row(&sid).await.unwrap().name,
+        "Edited",
+        "{err:?}"
+    );
+}
