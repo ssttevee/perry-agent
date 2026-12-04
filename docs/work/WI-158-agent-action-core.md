@@ -45,6 +45,7 @@ Checks: `scripts/check-all.sh` on macOS passed (all steps ok). Linux and Windows
 ### Orchestrator
 
 - Accepted as done. The two open points (the user of a queued prompt in a shared session, and the `restore_status` race) are known limits in `docs/design-v10.md` section 7.2 and stay as follow-ups.
+- `main` at `d4c852b7`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
 
 ## Follow-ups
 
