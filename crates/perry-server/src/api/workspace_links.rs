@@ -434,8 +434,7 @@ pub(crate) async fn message_session(
         &from_ws.id,
         &link,
         &user.id,
-        content,
-        details,
+        (content, details),
         mode,
     )
     .await
@@ -459,8 +458,7 @@ async fn deliver(
     sender_workspace_id: &str,
     link: &WorkspaceLinkRow,
     user_id: &str,
-    content: String,
-    details: WorkspaceMessageDetails,
+    (content, details): (String, WorkspaceMessageDetails),
     mode: MessageMode,
 ) -> ApiResult<String> {
     let (_side_chat_locks, first) = super::side_chats::lock_side_chat(st, target).await?;
@@ -485,7 +483,7 @@ async fn deliver(
         .ok_or_else(|| ApiErr::not_found("target workspace"))?;
     let sender_workspace = st
         .db
-        .get_workspace(&sender_workspace_id)
+        .get_workspace(sender_workspace_id)
         .await?
         .ok_or_else(|| ApiErr::not_found("workspace"))?;
     if workspace.archived_at.is_some() || sender_workspace.archived_at.is_some() {
