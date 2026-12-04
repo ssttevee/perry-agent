@@ -2947,11 +2947,17 @@ async fn a_read_then_write_transaction_waits_for_another_writer() {
 
     // Connection B makes a session: it reads the project, then it writes.
     let started = std::time::Instant::now();
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
     let writer = {
         let db = db.clone();
         let new = new_session(&p, &u);
-        tokio::spawn(async move { db.create_session(new).await })
+        tokio::spawn(async move {
+            reached_tx.send(()).unwrap();
+            db.create_session(new).await
+        })
     };
+    // The writer task runs now, so the wait below counts from its start.
+    reached_rx.await.unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!writer.is_finished(), "the writer must wait for the lock");
     holder.commit().await.unwrap();
@@ -3038,4 +3044,30 @@ async fn imports_succeed_while_other_connections_write_in_a_loop() {
             .await
             .unwrap();
     assert_eq!(imported, 60);
+}
+
+/// `begin_write` takes the write lock at `BEGIN`, before any read. A second connection with
+/// no busy timeout cannot start a write transaction at that time. A deferred transaction
+/// would take no lock yet, so this test fails for it.
+#[tokio::test]
+async fn begin_write_takes_the_write_lock_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir).await;
+    let holder = db.begin_write().await.unwrap();
+
+    use sqlx::ConnectOptions;
+    let mut other = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("perry.db"))
+        .busy_timeout(Duration::ZERO)
+        .connect()
+        .await
+        .unwrap();
+    let busy = sqlx::query("BEGIN IMMEDIATE").execute(&mut other).await;
+    assert!(busy.is_err(), "the lock must be held after begin_write");
+    holder.commit().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
 }
