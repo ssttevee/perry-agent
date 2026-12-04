@@ -75,6 +75,27 @@ RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSIO
     && npm cache clean --force \
     && pi --version
 
+# SSH (WI-164, design-v11 section 3). The system known hosts have the host keys of github.com,
+# gitlab.com and codeberg.org, so that StrictHostKeyChecking can stay on. The build checks the
+# fingerprints of the file against the values that the hosts publish. The system ssh_config names
+# the key slots of the agent of a process (the runner makes them under PERRY_SSH_DIR).
+COPY docker/runner/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts
+COPY docker/runner/ssh/50-perry.conf /etc/ssh/ssh_config.d/50-perry.conf
+RUN chmod 0644 /etc/ssh/ssh_known_hosts /etc/ssh/ssh_config.d/50-perry.conf \
+    && for fp in \
+        SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU \
+        SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM \
+        SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s \
+        SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8 \
+        SHA256:HbW3g8zUjNSksFbqTiUWPWg2Bq1x8xdGUrliXFzSnUw \
+        SHA256:ROQFvPThGrW4RuWLoL9tq9I9zJ42fK4XywyRtbOz/EQ \
+        SHA256:mIlxA9k46MmM6qdJOdMnAQpzGxF4WIVVL+fj+wZbw0g \
+        SHA256:T9FYDEHELhVkulEKKwge5aVhVTbqCW0MIRwAfpARs/E \
+        SHA256:6QQmYi4ppFS4/+zSZ5S4IU+4sa6rwvQ4PbhCtPEBekQ; do \
+        ssh-keygen -lf /etc/ssh/ssh_known_hosts | grep -qF "$fp" || { echo "missing host key $fp"; exit 1; }; \
+    done \
+    && test "$(ssh-keygen -lf /etc/ssh/ssh_known_hosts | wc -l)" = 9
+
 COPY --from=build /out/perry-runner /usr/local/bin/perry-runner
 # The Perry pi extension (the `delegate` tool and the side chat parts). The runner adds
 # `--extension` for it.
@@ -88,6 +109,11 @@ RUN chmod 0755 /usr/local/bin/perry-entrypoint
 # when it creates the container (WI-013). PERRY_RUNNER_STUB=1 runs
 # `sleep infinity` in place of the daemon. Use it only to debug the image.
 # GH_CONFIG_DIR keeps the `gh auth login` sign-in on the volume, so that a recreate keeps it.
+# PERRY_SSH_DIR must always be set: the system ssh_config uses it (see above). The runner sets
+# the real value for each process that has an agent. PERRY_SSH_ROOT is where the runner keeps the
+# agents (not on a volume).
+ENV PERRY_SSH_DIR=/nonexistent/perry-ssh \
+    PERRY_SSH_ROOT=/tmp/perry-ssh
 ENV PI_CODING_AGENT_DIR=/ws/.agent \
     GH_CONFIG_DIR=/ws/.config/gh \
     PERRY_WS_ROOT=/ws \
