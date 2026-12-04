@@ -2906,3 +2906,169 @@ async fn the_last_prompt_user_skips_the_system_user() {
         .unwrap();
     assert_eq!(db.last_prompt_user(&s.id).await.unwrap(), Some(bob.id));
 }
+
+// --- Lock tests (WI-145). They use a file database: `:memory:` has one connection only. ---
+
+async fn file_db(dir: &tempfile::TempDir) -> Db {
+    let db = Db::open(dir.path().join("perry.db"), key()).await.unwrap();
+    db.migrate().await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn the_busy_timeout_is_long_enough_for_a_queue_of_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir).await;
+    let ms: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(ms, BUSY_TIMEOUT.as_millis() as i64);
+    assert!(BUSY_TIMEOUT >= Duration::from_secs(15));
+}
+
+/// A writer that reads first waits for the lock of another writer and then succeeds. The
+/// wait is at `BEGIN IMMEDIATE`, before the first read, so no stale snapshot can exist.
+#[tokio::test]
+async fn a_read_then_write_transaction_waits_for_another_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir).await;
+    let u = user(&db, "u", false).await;
+    let ws = workspace(&db, "w", &u).await;
+    let p = project(&db, &ws, "p").await;
+
+    // Connection A holds the write lock.
+    let mut holder = db.begin_write().await.unwrap();
+    sqlx::query("UPDATE users SET last_seen_at = 'held' WHERE id = ?")
+        .bind(&u.id)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    // Connection B makes a session: it reads the project, then it writes.
+    let started = std::time::Instant::now();
+    let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+    let writer = {
+        let db = db.clone();
+        let new = new_session(&p, &u);
+        tokio::spawn(async move {
+            reached_tx.send(()).unwrap();
+            db.create_session(new).await
+        })
+    };
+    // This is a smoke test of the whole path. The exact proof that the lock is taken at
+    // `BEGIN` is `begin_write_takes_the_write_lock_at_once`.
+    reached_rx.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!writer.is_finished(), "the writer must wait for the lock");
+    holder.commit().await.unwrap();
+
+    let session = tokio::time::timeout(Duration::from_secs(20), writer)
+        .await
+        .expect("the writer must finish")
+        .unwrap()
+        .expect("the writer must not fail with a lock error");
+    assert!(started.elapsed() >= Duration::from_millis(400));
+    assert!(db.get_session(&session.id).await.unwrap().is_some());
+}
+
+/// The import route makes a worktree row and a session row for each thread, while the
+/// server writes other rows (heartbeats, prompts). No call may fail with a lock error.
+#[tokio::test]
+async fn imports_succeed_while_other_connections_write_in_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir).await;
+    let u = user(&db, "u", false).await;
+    let ws = workspace(&db, "w", &u).await;
+    let p = project(&db, &ws, "p").await;
+    let seed = db.create_session(new_session(&p, &u)).await.unwrap();
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut noise = Vec::new();
+    for n in 0..3 {
+        let db = db.clone();
+        let stop = stop.clone();
+        let (user_id, session_id) = (u.id.clone(), seed.id.clone());
+        noise.push(tokio::spawn(async move {
+            let mut writes = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if n == 0 {
+                    db.touch_user(&user_id).await.unwrap();
+                } else {
+                    db.add_session_prompt(&session_id, &user_id, PromptKind::Prompt, "hi")
+                        .await
+                        .unwrap();
+                }
+                writes += 1;
+                tokio::task::yield_now().await;
+            }
+            writes
+        }));
+    }
+
+    let import = {
+        let db = db.clone();
+        let (p, u) = (p.clone(), u.clone());
+        async move {
+            for i in 0..60 {
+                let worktree = db
+                    .create_worktree(NewWorktree {
+                        project_id: p.id.clone(),
+                        path: format!("/ws/worktrees/p/{i}"),
+                        branch: format!("perry/{i}"),
+                        base_branch: "main".into(),
+                        base_commit: None,
+                    })
+                    .await
+                    .unwrap();
+                let new = NewSession {
+                    cwd: worktree.path.clone(),
+                    worktree_id: Some(worktree.id.clone()),
+                    ..new_session(&p, &u)
+                };
+                db.create_imported_session(new, import_of(None, &format!("t{i}"), false))
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), import)
+        .await
+        .expect("the import must finish");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for task in noise {
+        assert!(task.await.unwrap() > 0, "the noise writer must have run");
+    }
+    let imported: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE imported_from IS NOT NULL")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(imported, 60);
+}
+
+/// `begin_write` takes the write lock at `BEGIN`, before any read. A second connection with
+/// no busy timeout cannot start a write transaction at that time. A deferred transaction
+/// would take no lock yet, so this test fails for it.
+#[tokio::test]
+async fn begin_write_takes_the_write_lock_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir).await;
+    let holder = db.begin_write().await.unwrap();
+
+    use sqlx::ConnectOptions;
+    let mut other = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("perry.db"))
+        .busy_timeout(Duration::ZERO)
+        .connect()
+        .await
+        .unwrap();
+    let busy = sqlx::query("BEGIN IMMEDIATE").execute(&mut other).await;
+    assert!(busy.is_err(), "the lock must be held after begin_write");
+    holder.commit().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
+}

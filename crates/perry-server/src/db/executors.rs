@@ -88,7 +88,7 @@ impl Db {
         name: Option<&str>,
         capabilities: &str,
     ) -> Result<Executor> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let id = new_id();
         let now_text = now();
         // The update is the claim. Two parallel uses of one token: only one changes a row.
@@ -152,7 +152,7 @@ impl Db {
 
     /// Change the name, the user labels or the workspaces of an executor that is not revoked.
     pub async fn update_executor(&self, id: &str, update: UpdateExecutor) -> Result<Executor> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let current: Executor =
             sqlx::query_as("SELECT * FROM executors WHERE id = ? AND revoked_at IS NULL")
                 .bind(id)
@@ -191,7 +191,7 @@ impl Db {
     /// never confirm a removal. Enrollment rows stay (no foreign key). A live executor gives
     /// `Conflict`. An unknown id gives `NotFound`.
     pub async fn delete_revoked_executor(&self, id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let revoked: Option<Option<String>> =
             sqlx::query_scalar("SELECT revoked_at FROM executors WHERE id = ?")
                 .bind(id)

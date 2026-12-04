@@ -61,6 +61,14 @@ pub use workspace_links::{
     WorkspaceLinkRow,
 };
 
+/// How long a statement waits for the write lock of the database file.
+///
+/// Write transactions are short: each one is a few statements, and none spans a runner call
+/// or file I/O. A wait is normally a few milliseconds. The value is long because a failed
+/// write is worse than a late write: a 500 error in the middle of an import leaves work to
+/// undo. A wait of 30 seconds means a bug, and the `slow statement` log shows it.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Handle to the database. Cloning is cheap. All clones share one pool.
 #[derive(Clone)]
 pub struct Db {
@@ -84,7 +92,7 @@ impl Db {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
+            .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new()
             .max_connections(8)
             .connect_with(options)
@@ -109,6 +117,15 @@ impl Db {
     pub async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
         Ok(())
+    }
+
+    /// Start a write transaction with `BEGIN IMMEDIATE`. Use it for each transaction that
+    /// can write, also when it reads first. A `DEFERRED` transaction that reads and then
+    /// writes gets `SQLITE_BUSY` at once when another connection wrote in between: the busy
+    /// timeout does not apply to that upgrade. `BEGIN IMMEDIATE` takes the write lock first,
+    /// so the writer waits for the busy timeout instead.
+    pub(crate) async fn begin_write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
     /// The SQL pool, for tests and for transactions in other modules.

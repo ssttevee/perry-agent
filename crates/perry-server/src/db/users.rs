@@ -131,7 +131,7 @@ impl Db {
     /// workspace (`owner_id`), is the last owner member of a workspace, or is the creator
     /// of sessions, schedules, members or files.
     pub async fn delete_user(&self, id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let sole_owner: Option<String> = sqlx::query_scalar(
             "SELECT m.workspace_id FROM workspace_members m
              WHERE m.user_id = ? AND m.role = 'owner'

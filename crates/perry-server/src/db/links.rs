@@ -35,7 +35,7 @@ impl Db {
         created_by: &str,
         delivery_id: &str,
     ) -> Result<Vec<SessionLinkRow>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let now = now();
         let mut previous = Vec::new();
         for target in targets {
@@ -87,7 +87,7 @@ impl Db {
     /// Mark the links of a delivery as delivered. Returns false when no undelivered row of this
     /// session has the delivery id. Raises `rev` of the session when a row changed.
     pub async fn mark_links_delivered(&self, session_id: &str, delivery_id: &str) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let done = sqlx::query(
             "UPDATE session_links SET delivered_at = ?
              WHERE session_id = ? AND delivery_id = ? AND delivered_at IS NULL",
@@ -117,7 +117,7 @@ impl Db {
         delivery_id: &str,
         previous: &[SessionLinkRow],
     ) -> Result<u64> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let done =
             sqlx::query("DELETE FROM session_links WHERE session_id = ? AND delivery_id = ?")
                 .bind(session_id)

@@ -109,6 +109,8 @@ How the message reaches pi (WI-143): pi has no RPC command for a custom message,
 | WI-143 | Server: the tables, the routes, the rights, the two runner requests, the delivery and the rate limit. Runner: the loopback routes. Extension: `workspaces.ts` with the two tools. Tests. |
 | WI-144 | Client core: the link API and the event. UI: the settings page and the label of a workspace message in the transcript. Tests. |
 | WI-146 | Read and search across linked workspaces (section 9): the readable set of `read_thread`, the search mode of `read_thread` (`query`, `workspace`), the server requests and the runner search. Tests. |
+| WI-147 | Thread links across workspaces, server and tools (section 10). Depends on WI-146. |
+| WI-148 | Thread links across workspaces, the link picker and the chips in the clients (section 10). |
 
 WI-143 and WI-144 can run at the same time. The API of section 3 and the message format of section 5 are the contract between them.
 
@@ -180,3 +182,30 @@ Limits:
 
 - The rate limit is in the memory of the server: a sliding window of 60 seconds with at most 30 calls for each asking session. A read of a linked thread and each search count, after the other checks pass. A restart of the server clears the counts. The server test sets the 5 seconds with `AppState::linked_read.set_timeout`.
 - The own workspace search goes through the server and the runner of the own workspace in the same way. So an old runner of the own workspace also gives a note.
+
+## 10. Thread links across workspaces (WI-147, WI-148)
+
+Decision of the user (2026-12-04): a prompt can link a thread of a linked workspace, as it can link a thread of its own workspace (`docs/design.md` section 9.2.3).
+
+### 10.1 Request and checks
+
+- The request stays `links: [session_id]` (the prompt, the new session and the new chat requests).
+- For each target the server checks, in this order: the user who sends the prompt can view the target (`View` right in the workspace of the target, else 404); the target is in the same workspace, or in a workspace that a link joins to the workspace of the session and that is not archived (else 400 `not_linked`); the other rules of section 9.2.3 stay (not the session itself, at most 20 links, only a normal prompt).
+
+### 10.2 Storage and view
+
+- `session_links` does not change. `target_session_id` can be a session of another workspace.
+- A workspace link that a person removes later does not delete the rows. The readable set checks the workspace link at each read (section 10.3), so such a target becomes unreadable for the model.
+- `Session.links` entries get two optional fields, `workspace_id` and `workspace_name`, set only for a target in another workspace. An old client ignores them.
+
+### 10.3 Delivery and the read
+
+- The context of the prompt (`perry_thread_links`) gets the same two fields for each target in another workspace. The text of the link message for the model names the workspace and keeps the hint `Use the read_thread tool with thread="<id>"`.
+- The readable set (section 9.2.3) adds each linked target in another workspace while the two workspaces are linked and neither is archived. `read_thread` reads it through the path of section 9.1 (the runner of the other workspace reads the file). The rights of section 9.3 apply to each read: the user of the asking session must have the `View` right there.
+
+### 10.4 Clients
+
+- The link picker of the prompt box lists the threads of the own workspace and of each linked workspace where the user has the `View` right, grouped by workspace (the own workspace first). It uses `GET /workspaces/{ws}/links` and the session list of each linked workspace.
+- A chip of a target in another workspace shows "<workspace> / <title>". A click opens the thread if the client can show it.
+- An old server answers 400 for a target in another workspace. The client shows the error text of the server.
+

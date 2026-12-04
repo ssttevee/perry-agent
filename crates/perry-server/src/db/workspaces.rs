@@ -10,7 +10,7 @@ use super::{Db, new_id, now};
 impl Db {
     /// Create a workspace and add the owner as a member with role `owner`. One transaction.
     pub async fn create_workspace(&self, new: NewWorkspace) -> Result<Workspace> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let now = now();
         let ws: Workspace = sqlx::query_as(
             "INSERT INTO workspaces (id, slug, name, owner_id, runner_image, created_at)
@@ -197,7 +197,7 @@ impl Db {
         user_id: &str,
         role: Role,
     ) -> Result<Member> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let current: Role = sqlx::query_scalar(
             "SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
         )
@@ -224,7 +224,7 @@ impl Db {
 
     /// Remove a member. It fails with `Conflict` for the last owner.
     pub async fn remove_member(&self, workspace_id: &str, user_id: &str) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let current: Role = sqlx::query_scalar(
             "SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
         )
