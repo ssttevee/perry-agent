@@ -24,6 +24,8 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+mod dotfiles;
+pub use dotfiles::DotfileLevel;
 mod executors;
 mod extensions;
 mod fork;
