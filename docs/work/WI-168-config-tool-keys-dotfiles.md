@@ -30,6 +30,10 @@ Implement section 5 of `docs/design-v11.md`: the `perry_config` areas `ssh_keys`
 - Codex review (same model, focus on leaks): no leak of a private key or a passphrase. Two findings, both fixed: secret folders matched only at the start of a path; credentials in ordinary files (for example an `Authorization` header in `.gitconfig`) passed the URL filter.
 - Checks: `scripts/check-all.sh` on macOS passed (all steps ok). Not run on Linux and Windows: the task said to run macOS only.
 
+### Orchestrator
+
+- Decision: the `user` key changes stay free in a private session of that user. This follows the rule of design v10: a private session has the rights of its owner, and only instance changes ask. A user key is less than an instance key.
+
 ## Follow-ups
 
 - A conditional delete by revision for dotfiles and SSH keys in the database layer (the check and the delete are two steps).
