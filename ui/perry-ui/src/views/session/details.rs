@@ -291,11 +291,11 @@ impl PerryApp {
             .read(cx)
             .snapshot
             .any_session(key)
-            .map(|s| (s.archived_at.is_some(), s.parent_session_id))
+            .map(|s| (s.archived_at.is_some(), s.parent_session_id, s.private))
         else {
             return;
         };
-        let (archived, parent) = session;
+        let (archived, parent, private) = session;
         let write = self.details_caps(key, cx).manage_content;
         self.ensure_admin_flag(key.server, cx);
         let app = cx.entity();
@@ -322,6 +322,19 @@ impl PerryApp {
             entries.push(MenuEntry::Item(item("Rename", |this, key, window, cx| {
                 this.open_rename(key, window, cx)
             })));
+        }
+        // A child follows its parent, so only a top-level session has the item.
+        if private && parent.is_none() {
+            entries.push(MenuEntry::Item(item(
+                "Make shared",
+                |this, key, window, cx| {
+                    this.ask_thread_action(
+                        crate::views::sidebar::ThreadAction::MakeShared(key),
+                        window,
+                        cx,
+                    )
+                },
+            )));
         }
         entries.push(MenuEntry::Item(item("Export as HTML", |this, _, _, cx| {
             if let Some(pane) = this.pane().cloned() {

@@ -154,6 +154,11 @@ pub struct VersionResponse {
     /// server does not send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
+    /// True when the server has private sessions (design v10). An old server does not send it.
+    /// A client shows the "Private" switch only when it is true, because an old server would
+    /// ignore `private` on create and make a shared session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_sessions: bool,
 }
 
 impl VersionResponse {
@@ -164,6 +169,7 @@ impl VersionResponse {
             protocol: PROTOCOL_VERSION,
             web_client: false,
             build: None,
+            private_sessions: false,
         }
     }
 }
@@ -395,6 +401,9 @@ pub struct CreateSessionRequest {
     /// The ids of uploaded files for the first prompt (at most 10, from the same workspace).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Make a private session (design v10 section 2.2). The default is shared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `POST /workspaces/{ws}/sessions`: a chat (a session without a project).
@@ -418,6 +427,9 @@ pub struct CreateChatRequest {
     pub client_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Make a private session (design v10 section 2.2). The default is shared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `POST /sessions/{s}/side-chats`: a side chat of a session (design-v3 section 5).
@@ -479,6 +491,10 @@ pub struct UpdateSessionRequest {
     /// `true` archives the session. `false` restores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// `false` makes a private session shared (design v10 section 2.2). Only the owner can do
+    /// it. `true` is not possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<bool>,
 }
 
 /// Query of `GET /sessions/{s}/entries`.

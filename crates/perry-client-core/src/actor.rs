@@ -339,7 +339,7 @@ async fn connect_and_serve(
                 false,
             );
         }
-        Ok(_) => {}
+        Ok(v) => inner.set_private_sessions(server, v.private_sessions),
         Err(e) => return Exit::from_error(e, false),
     }
     let (mut tx, mut ws_rx) = match ws::connect(&api.ws_url(), api.token()).await {

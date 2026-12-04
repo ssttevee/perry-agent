@@ -680,6 +680,7 @@ async fn commands_reach_the_server() {
                 thinking: None,
                 client_request_id: None,
                 attachments: vec![],
+                private: false,
             },
         )
         .await

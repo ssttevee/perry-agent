@@ -372,6 +372,8 @@ pub struct MailboxRow {
     pub model: Option<String>,
     /// The session came from a schedule.
     pub scheduled: bool,
+    /// The session is private: only its owner sees it. The row shows a lock.
+    pub private: bool,
     /// The number of children (delegates and side chats) that are not archived. The server
     /// keeps it (`Session.child_count`), so it is right after a restart.
     pub children: u64,
@@ -468,6 +470,7 @@ pub fn build_mailbox(
             branch: s.worktree.as_ref().map(|w| w.branch.clone()),
             model: s.model.clone(),
             scheduled: s.trigger == SessionTrigger::Schedule,
+            private: s.private,
             children: s.child_count,
             status: s.status,
             state,
