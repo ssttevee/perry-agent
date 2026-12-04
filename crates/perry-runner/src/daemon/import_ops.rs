@@ -35,6 +35,10 @@ const SESSION_FILE: &str = "session.jsonl";
 const ATTACHMENT_DIR: &str = "att";
 /// The file in the staging directory of a committed import. It holds the installed path.
 const INSTALLED_MARK: &str = "installed";
+/// The file in the staging directory of a replace. It exists from the moment before the new
+/// file takes its place. An abort then keeps the installed attachments, because the answer
+/// of the replace can be lost while the new file names them (WI-153).
+const REPLACED_MARK: &str = "replaced";
 /// The partial file of a session. A name of an attachment never starts with a dot.
 const PART_SESSION: &str = ".part-session";
 const PART_ATTACHMENT: &str = ".part";
@@ -552,6 +556,9 @@ fn commit(
     {
         return Err(changed());
     }
+    if matches!(mode, Mode::Replace { .. }) {
+        std::fs::write(dir.join(REPLACED_MARK), b"").map_err(io)?;
+    }
 
     let places = Places {
         session_dir,
@@ -592,6 +599,8 @@ fn commit(
             // Nothing stays: not the attachments, not the file. The staged files stay, so
             // that the server can abort (and remove them) or try again.
             let _ = std::fs::remove_dir_all(&installed);
+            // The replace did not happen, so an abort may remove the attachments again.
+            let _ = std::fs::remove_file(dir.join(REPLACED_MARK));
             Err(err)
         }
     }
@@ -875,7 +884,9 @@ fn abort(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.ends_with(".jsonl") && !n.starts_with('.'))
     };
+    let mut replaced = false;
     if let Some(dir) = staging_dir(ws_root, id, false)? {
+        replaced = dir.join(REPLACED_MARK).exists();
         // A commit whose answer was lost: the staging directory names the installed file.
         if let Ok(text) = std::fs::read_to_string(dir.join(INSTALLED_MARK)) {
             let file = Path::new(text.trim());
@@ -883,9 +894,17 @@ fn abort(
                 ignore_missing(std::fs::remove_file(file))?;
             }
         }
-        ignore_missing(std::fs::remove_dir_all(dir))?;
+        if replaced {
+            // The new file of a replace can name the attachments. Keep them and the mark, so
+            // that a repeated abort keeps them too. The sweep removes the directory later.
+            ignore_missing(std::fs::remove_file(dir.join(SESSION_FILE)))?;
+            ignore_missing(std::fs::remove_file(dir.join(PART_SESSION)))?;
+            ignore_missing(std::fs::remove_dir_all(dir.join(ATTACHMENT_DIR)))?;
+        } else {
+            ignore_missing(std::fs::remove_dir_all(dir))?;
+        }
     }
-    if let Some(dir) = upload_dir(ws_root, id, false)? {
+    if !replaced && let Some(dir) = upload_dir(ws_root, id, false)? {
         ignore_missing(std::fs::remove_dir_all(dir))?;
     }
     ignore_missing(std::fs::remove_file(commit_temp(session_dir, id)))?;
@@ -1755,17 +1774,21 @@ mod tests {
         assert!(text.contains(&path.display().to_string()));
         // One session file, no temporary file.
         assert_eq!(jsonl_files(&fx.sessions).len(), 1);
-        // An abort of the replace import never removes the replaced file.
-        run(
-            &fx.ws,
-            &fx.sessions,
-            ImportOp::Abort {
-                import_id: ID2.into(),
-                pi_session_file: None,
-            },
-        )
-        .unwrap();
-        assert!(Path::new(&file).exists());
+        // An abort of the replace import never removes the replaced file or the attachments
+        // that it names, also when the abort is repeated.
+        for _ in 0..2 {
+            run(
+                &fx.ws,
+                &fx.sessions,
+                ImportOp::Abort {
+                    import_id: ID2.into(),
+                    pi_session_file: None,
+                },
+            )
+            .unwrap();
+            assert!(Path::new(&file).exists());
+            assert!(path.exists());
+        }
     }
 
     #[test]

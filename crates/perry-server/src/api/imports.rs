@@ -293,14 +293,29 @@ async fn execute(
     let mut _session_locks: Vec<tokio::sync::OwnedMutexGuard<()>> = Vec::new();
     let mut fates = vec![Fate::New; roots.len()];
     if replace {
-        for root in &mut roots {
-            if let Some(row) = &root.existing {
-                _session_locks.push(st.parent_lock(&row.id).lock_owned().await);
-                // The row can have changed while we waited for the lock.
-                root.existing = Some(st.db.get_session(&row.id).await?.ok_or_else(|| {
+        // The order of the locks follows the sessions that exist, not the manifest: a
+        // session without a parent first, then the children, and the id as the last key. Other
+        // routes lock the parent before the child, so no two requests wait for each other.
+        let mut order: Vec<usize> = (0..roots.len())
+            .filter(|i| roots[*i].existing.is_some())
+            .collect();
+        order.sort_by_key(|i| {
+            let row = roots[*i].existing.as_ref().expect("filtered above");
+            (row.parent_session_id.is_some(), row.id.clone())
+        });
+        for i in order {
+            let id = roots[i]
+                .existing
+                .as_ref()
+                .expect("filtered above")
+                .id
+                .clone();
+            _session_locks.push(st.parent_lock(&id).lock_owned().await);
+            // The row can have changed while we waited for the lock.
+            roots[i].existing =
+                Some(st.db.get_session(&id).await?.ok_or_else(|| {
                     ApiErr::conflict("a session was deleted while the import ran")
                 })?);
-            }
         }
         fates = decide(&roots);
     }
