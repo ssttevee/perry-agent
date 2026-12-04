@@ -100,6 +100,7 @@ impl DockerApi for FakeDocker {
             labels: spec.labels.clone(),
             env: vec![],
             running: false,
+            ws_mount: None,
         };
         s.containers.insert(spec.name.clone(), (info, spec.clone()));
         Ok(format!("id-{}", spec.name))
@@ -161,6 +162,7 @@ impl DockerApi for FakeDocker {
                 .collect(),
             env: vec![],
             running: false,
+            ws_mount: None,
         };
         let spec = ContainerSpec {
             name: name.to_owned(),
@@ -1170,6 +1172,7 @@ fn settings_come_from_the_environment_and_the_labels() {
         labels,
         env: vec![],
         running: true,
+        ws_mount: None,
     };
     let mut config: crate::config::ServerConfig = toml::from_str(
         "listen = \"0.0.0.0:8080\"\nbase_url = \"https://x\"\ndata_dir = \"/data\"\nsecrets_key_file = \"/k\"\n[auth]\nmode = \"dev\"\n",
@@ -1985,6 +1988,7 @@ mod container_mode {
             labels: Labels::new(),
             env: vec![],
             running: true,
+            ws_mount: None,
         }
     }
 
