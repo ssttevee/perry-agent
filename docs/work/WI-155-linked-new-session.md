@@ -1,6 +1,6 @@
 # WI-155: message_session starts a new session in a linked workspace
 
-- Status: review
+- Status: done
 - Wave: 50
 - Depends on: 143
 - Path: `crates/perry-server` (the workspace message code and the session creation), `crates/perry-protocol` (the runner request fields), `crates/perry-runner` (the loopback route), `docker/runner/pi/perry/workspaces.ts` (parameters and tool text), `docs/design.md`
@@ -31,5 +31,9 @@ Implement section 12.2 of `docs/design-v9.md`: `message_session` with `project` 
 - Review: Codex (gpt-6.1-terra, high) found 3 points. (1) The project id check gave 403 for an existing project and 404 for an unknown one: fixed, both give 404 now, with a test. (2) A race during the creation could leave a session without a right: the server now checks the project, the right, the link and the workspaces again before the first prompt, and the session gets no prompt then. I did not write a test for the timing, because the fake runner has no hook to change the state during the creation. (3) A failed record of the target was only logged: it is now an error with the session id.
 - Not done: the live test (a session in Perry Dev starts a session in the Fabrum workspace). The orchestrator runs it. The Linux and Windows checks are for the orchestrator.
 - Decisions: see `docs/design-v9.md` section 12.3.
+
+### Orchestrator checks after the merge
+
+- `main` at `ffbac888` (WI-154 and WI-155): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
 
 ## Follow-ups

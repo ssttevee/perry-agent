@@ -192,7 +192,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-152](WI-152-flaky-manage-servers-test.md) | The UI test of the manage servers groups fails at times | 48 | – | done |
 | [WI-153](WI-153-import-replace.md) | Import replace mode for threads that did not change | 49 | – | done |
 | [WI-154](WI-154-linked-file-reads.md) | read_thread reads and searches files in linked workspaces | 50 | 146, 151 | done |
-| [WI-155](WI-155-linked-new-session.md) | message_session starts a new session in a linked workspace | 50 | 143 | review |
+| [WI-155](WI-155-linked-new-session.md) | message_session starts a new session in a linked workspace | 50 | 143 | done |
 | [WI-156](WI-156-private-sessions-server.md) | Private sessions: server | 51 | – | todo |
 | [WI-157](WI-157-private-sessions-ui.md) | Private sessions: clients | 51 | 156 (API contract) | review |
 | [WI-158](WI-158-agent-action-core.md) | Agent action core: user, levels, confirmation, record | 52 | 156 | todo |

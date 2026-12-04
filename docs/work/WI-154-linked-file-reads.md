@@ -37,6 +37,10 @@ Implement section 12.1 of `docs/design-v9.md`: `read_thread` with `path` reads a
 - Checks: `scripts/check-all.sh` on macOS passes (all steps ok).
 
 
+### Orchestrator checks after the merge
+
+- `main` at `ffbac888` (WI-154 and WI-155): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Run `scripts/check-all.sh` on Linux and Windows.
