@@ -2352,3 +2352,100 @@ async fn the_client_reads_a_large_answer_of_an_old_runner() {
     client.shutdown().await;
     old_runner.abort();
 }
+
+/// The `env` of each start in `starts.log` (see `FAKE_PI_ENV_NAMES` of the fake pi).
+fn pi_start_envs(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("starts.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["env"].clone())
+        .collect()
+}
+
+fn env_push(pairs: &[(&str, &str)]) -> Option<std::collections::BTreeMap<String, String>> {
+    Some(
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn the_environment_settings_reach_new_pi_processes_and_a_change_restarts_idle_ones() {
+    let tmp = TempDir::new().unwrap();
+    // The logging script lists the variables for the fake pi.
+    let pi = logging_pi(tmp.path());
+    let script = std::fs::read_to_string(&pi).unwrap().replace(
+        "exec ",
+        "export FAKE_PI_ENV_NAMES='XDG_CACHE_HOME,PERRY_CACHE_DIR,MY_TOOL,MY_LITERAL,MY_UNKNOWN,PI_OFFLINE,PERRY_FOO'\nexec ",
+    );
+    std::fs::write(&pi, script).unwrap();
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let cache = fx.ws().join("cache").display().to_string();
+    let sid = SessionId::new();
+    let first = [
+        ("XDG_CACHE_HOME", "${PERRY_CACHE_DIR}/xdg"),
+        ("MY_TOOL", "${PERRY_CACHE_DIR}/tool"),
+        ("MY_LITERAL", "$${PERRY_CACHE_DIR}"),
+        ("MY_UNKNOWN", "a${PERRY_TEST_SURELY_UNSET_NAME}b"),
+        // A wrong push cannot change the names that Perry owns.
+        ("PI_OFFLINE", "0"),
+        ("PERRY_FOO", "x"),
+    ];
+    client
+        .sync_config(Vec::new(), Default::default(), env_push(&first))
+        .await
+        .unwrap();
+    client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.ws().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let envs = pi_start_envs(tmp.path());
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0]["PERRY_CACHE_DIR"], cache);
+    assert_eq!(envs[0]["XDG_CACHE_HOME"], format!("{cache}/xdg"));
+    assert_eq!(envs[0]["MY_TOOL"], format!("{cache}/tool"));
+    assert_eq!(envs[0]["MY_LITERAL"], "${PERRY_CACHE_DIR}");
+    assert_eq!(envs[0]["MY_UNKNOWN"], "ab");
+    assert_eq!(envs[0]["PI_OFFLINE"], Value::Null);
+    assert_eq!(envs[0]["PERRY_FOO"], Value::Null);
+    assert!(std::path::Path::new(&cache).is_dir());
+
+    // The same push changes nothing. `None` (an old server) changes nothing.
+    client
+        .sync_config(Vec::new(), Default::default(), env_push(&first))
+        .await
+        .unwrap();
+    client
+        .sync_config(Vec::new(), Default::default(), None)
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_start_envs(tmp.path()).len(), 1);
+
+    // A new value restarts the idle process before the next command. It has the new value.
+    client
+        .sync_config(
+            Vec::new(),
+            Default::default(),
+            env_push(&[("MY_TOOL", "new")]),
+        )
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    let envs = pi_start_envs(tmp.path());
+    assert_eq!(envs.len(), 2);
+    assert_eq!(envs[1]["MY_TOOL"], "new");
+    assert_eq!(envs[1]["XDG_CACHE_HOME"], Value::Null);
+    assert_eq!(envs[1]["PERRY_CACHE_DIR"], cache);
+    client.shutdown().await;
+    fx.finish().await;
+}

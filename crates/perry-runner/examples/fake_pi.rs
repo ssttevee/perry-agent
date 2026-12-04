@@ -37,7 +37,8 @@
 //!   `<session-dir>/20260101T000000_fork-<pid>.jsonl` with the entries before that message,
 //!   switches to it and answers `{text, cancelled: false}`. Another entry is an error, with
 //!   the text of pi.
-//! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
+//! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file. The line has
+//!   `env`: the values (or null) of the variables in the comma list `FAKE_PI_ENV_NAMES`.
 //! - `FAKE_PI_REAL_ENTRIES=1`: `get_entries` returns the entries of the session file (all lines
 //!   that are not the `session` header), after the entry `since` when it is given. An unknown
 //!   `since` is an error, like in pi.
@@ -121,6 +122,12 @@ fn main() {
     };
     let cwd = std::env::current_dir().unwrap().display().to_string();
     if let Ok(log) = std::env::var("FAKE_PI_LOG") {
+        let env_log: serde_json::Map<String, Value> = std::env::var("FAKE_PI_ENV_NAMES")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(|n| (n.to_owned(), json!(std::env::var(n).ok())))
+            .collect();
         let line = json!({
             "args": args,
             "cwd": cwd,
@@ -135,6 +142,7 @@ fn main() {
                 "parent": std::env::var("PERRY_PARENT_SESSION_ID").ok(),
             },
             "sessionFile": session_file,
+            "env": env_log,
         });
         let mut f = std::fs::OpenOptions::new()
             .create(true)
