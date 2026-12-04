@@ -52,6 +52,11 @@ Not done:
 - No check on Linux and Windows (the task asked for macOS only).
 - The Windows path of `dotfiles_fs.rs` does not close the race and sets no file mode.
 
+### Orchestrator checks after the merge
+
+- `main` at `1803748d` (WI-164 and WI-166 merged; seven conflicts where both items added code at the same places, resolved by keeping both): `scripts/check-all.sh` on Windows (10 steps) ok. Linux (11 steps) ok on the second run; the first run lost the link of `perry-desktop` to the out-of-memory killer (6 GB machine). macOS ok on the branch.
+- `known_hosts`: WI-164 puts the default in `/etc/ssh/ssh_known_hosts`, which ssh reads next to `~/.ssh/known_hosts`. So a dotfile adds to the default, and the merge of WI-166 finds no default file and writes the dotfile only. This is the wanted result.
+
 ## Follow-ups
 
 - WI-164 must put the default `known_hosts` at `/opt/perry/ssh/known_hosts`, or set `PERRY_KNOWN_HOSTS_DEFAULT`. WI-164 also must not write `.ssh/known_hosts` itself when a dotfile entry exists, or the two writers conflict.
