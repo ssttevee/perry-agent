@@ -1248,6 +1248,39 @@ async fn models_with_levels_from_a_short_process() {
 }
 
 #[tokio::test]
+async fn the_short_model_process_loads_the_perry_extension() {
+    // The extension registers the providers that discover their models (WI-141). Without it
+    // the model list of the workspace misses them.
+    let tmp = TempDir::new().unwrap();
+    let pi = model_pi(tmp.path());
+    let extension = tmp.path().join("perry-extension.ts");
+    std::fs::write(&extension, "export default function () {}\n").unwrap();
+    let ext = extension.clone();
+    let fx = Fixture::with(move |c| {
+        c.pi_bin = pi;
+        c.delegate_extension = Some(ext);
+    })
+    .await;
+    let (client, _rx) = fx.client().await;
+    client.models(fx.ws().display().to_string()).await.unwrap();
+    let starts = model_starts(tmp.path());
+    assert_eq!(starts.len(), 1);
+    let args: Vec<String> = starts[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect();
+    let at = args
+        .iter()
+        .position(|a| a == "--extension")
+        .unwrap_or_else(|| panic!("no --extension in {args:?}"));
+    assert_eq!(args[at + 1], extension.display().to_string());
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn models_cache_for_each_cwd_and_drop_on_sync_config() {
     let tmp = TempDir::new().unwrap();
     let pi = model_pi(tmp.path());

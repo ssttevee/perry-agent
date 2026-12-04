@@ -17,8 +17,13 @@ use crate::short_pi::{TtlCache, data_of, with_session};
 ///
 /// `pi_bin` is the pi program. `agent_dir` is the pi agent dir (the models and the keys).
 /// `cwd` is the working directory (a project can have its own `.pi` models).
-pub async fn query(pi_bin: &Path, agent_dir: &Path, cwd: &Path) -> Result<Vec<ModelInfo>> {
-    with_session(pi_bin, agent_dir, cwd, async |session| {
+pub async fn query(
+    pi_bin: &Path,
+    agent_dir: &Path,
+    cwd: &Path,
+    extension: Option<&Path>,
+) -> Result<Vec<ModelInfo>> {
+    with_session(pi_bin, agent_dir, cwd, extension, async |session| {
         collect(session).await
     })
     .await
@@ -122,9 +127,10 @@ impl ModelCache {
         pi_bin: &Path,
         agent_dir: &Path,
         cwd: &Path,
+        extension: Option<&Path>,
     ) -> Result<Vec<ModelInfo>> {
         self.cache
-            .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd).await)
+            .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd, extension).await)
             .await
     }
 }

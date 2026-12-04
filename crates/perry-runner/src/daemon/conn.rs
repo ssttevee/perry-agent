@@ -546,6 +546,7 @@ impl Core {
                             &config.pi_bin,
                             &config.agent_dir(),
                             std::path::Path::new(&cwd),
+                            config.delegate_extension.as_deref(),
                         )
                         .await
                         .map(|models| RunnerToServer::ModelsResult { id, models })
@@ -562,6 +563,7 @@ impl Core {
                         &config.pi_bin,
                         &config.agent_dir(),
                         std::path::Path::new(&cwd),
+                        config.delegate_extension.as_deref(),
                     )
                     .await
                     .map(|commands| RunnerToServer::CommandsResult { id, commands })

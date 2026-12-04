@@ -26,14 +26,20 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// Run `op` on a short pi process, then stop the process.
 ///
 /// `pi_bin` is the pi program. `agent_dir` is the pi agent dir (the models and the keys).
-/// `cwd` is the working directory (a project can have its own `.pi` files).
+/// `cwd` is the working directory (a project can have its own `.pi` files). `extension` is the
+/// bundled Perry extension that the sessions load. The short process loads it too, because it
+/// registers the providers that discover their models (WI-141), and adds its commands.
 pub async fn with_session<T>(
     pi_bin: &Path,
     agent_dir: &Path,
     cwd: &Path,
+    extension: Option<&Path>,
     op: impl AsyncFnOnce(&PiSession) -> Result<T>,
 ) -> Result<T> {
-    let backend = PiBackend::new(pi_bin).with_command_timeout(COMMAND_TIMEOUT);
+    let mut backend = PiBackend::new(pi_bin).with_command_timeout(COMMAND_TIMEOUT);
+    if let Some(extension) = extension {
+        backend = backend.with_extra_args(["--extension".into(), extension.as_os_str().to_owned()]);
+    }
     let mut config = SessionConfig {
         cwd: cwd.to_path_buf(),
         no_session: true,

@@ -59,7 +59,8 @@ Facts from pi 1.7 (`@earendil-works/pi-coding-agent`, `docs/models.md` and `docs
 
 - `scripts/check-all.sh` now runs the extension tests (`pi extension: node test`, commit `463344ca`).
 - Linux (a dev executor): all 11 steps ok. Windows: all 10 steps ok. macOS: all 10 steps ok.
-- Open: the live check (a custom endpoint in discovery mode, then a prompt).
+- Live check (dev.10): two discovery providers on the Instance reached the workspace (`.agent/perry-providers.json`), and the extension filled the caches (`cpa` with about 30 models, `strata` with 1). `pi --extension /opt/perry/pi/perry/index.ts --list-models` listed them. But `GET /workspaces/{ws}/models` gave 0 models: the short pi process of the model list (`short_pi::with_session`) did not load the Perry extension. Fix (orchestrator): the short process of the model list and of the slash commands loads the bundled extension (`delegate_extension`), as the sessions do. Test: `the_short_model_process_loads_the_perry_extension` (it fails without the fix).
+- Seen in the live check: all discovered models got the defaults (128K context, 16.4K output, no reasoning, no images), because these endpoints give only ids and the pi catalog is not a source. The default excludes keep image models such as `gpt-image-*`.
 
 ## Follow-ups
 

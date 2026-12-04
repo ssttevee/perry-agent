@@ -17,8 +17,13 @@ use crate::short_pi::{TtlCache, data_of, with_session};
 pub type CommandCache = TtlCache<Vec<SlashCommand>>;
 
 /// Ask a short pi process for its slash commands.
-pub async fn query(pi_bin: &Path, agent_dir: &Path, cwd: &Path) -> Result<Vec<SlashCommand>> {
-    with_session(pi_bin, agent_dir, cwd, async |session| {
+pub async fn query(
+    pi_bin: &Path,
+    agent_dir: &Path,
+    cwd: &Path,
+    extension: Option<&Path>,
+) -> Result<Vec<SlashCommand>> {
+    with_session(pi_bin, agent_dir, cwd, extension, async |session| {
         let response = session.send(json!({"type": "get_commands"})).await?;
         parse(&data_of(&response, "get_commands")?)
     })
@@ -31,9 +36,10 @@ pub async fn cached(
     pi_bin: &Path,
     agent_dir: &Path,
     cwd: &Path,
+    extension: Option<&Path>,
 ) -> Result<Vec<SlashCommand>> {
     cache
-        .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd).await)
+        .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd, extension).await)
         .await
 }
 
