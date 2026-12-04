@@ -46,6 +46,10 @@ In `docs/design-v10.md` section 7.4.
 - Accepted as done. The open review points (writes that are not atomic with the target check, two-step provider writes, the file delete lock, the project and link window) are races with other writers at the same time. They stay as follow-ups (`docs/design-v10.md` section 7.4).
 - Gap: the discovery providers of WI-141 (`perry-providers.json`) are not an area of the tool. These are the providers that the user uses most. Follow-up item.
 
+### Orchestrator checks after the merge
+
+- `main` at `dcf0717f` (WI-159 to WI-162): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on each branch; clippy, the node tests and the agent action tests ok on the merge.
+
 ## Follow-ups
 
 - Secrets: a conditional write and delete by a unique revision in `put_secret` and `delete_secret` (the `updated_at` is a time stamp). Then `execute` of `secrets.set`, `secrets.delete` and the providers can close the window between the check and the write.

@@ -43,6 +43,10 @@ The `perry_config` tool (WI-160) manages the providers of `models.json`. The pro
   - A key in the path of `baseUrl` cannot be detected. The tool text says that it must not be there.
   - The instance `refresh` shows the model list of the workspace of the session.
 
+### Orchestrator checks after the merge
+
+- `main` at `dcf0717f` (WI-159 to WI-162): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on each branch; clippy, the node tests and the agent action tests ok on the merge.
+
 ## Follow-ups
 
 - A conditional write over `perry-providers.json`, `models.json` and the key (one transaction) in the database layer. It closes the id race with the page and the half change of file and key.

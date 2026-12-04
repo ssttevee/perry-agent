@@ -28,6 +28,10 @@ Implement the `perry_session` tool of section 6 of `docs/design-v10.md` with the
 - Check: `scripts/check-all.sh` on macOS passed (the first run found the tool list in `side-chat.test.mjs`; fixed). I did not run it on Linux or Windows, as the orchestrator told me.
 - Not done: the atomic privacy check in the routes; a test with a real pi.
 
+### Orchestrator checks after the merge
+
+- `main` at `dcf0717f` (WI-159 to WI-162): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on each branch; clippy, the node tests and the agent action tests ok on the merge.
+
 ## Follow-ups
 
 - Move the privacy check of `fork` and `side_chat` into the routes, under the lock of the source session.

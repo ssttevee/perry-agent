@@ -32,6 +32,10 @@ Implement the `perry_schedule` tool of section 6 of `docs/design-v10.md`. Use th
 - Checks: `scripts/check-all.sh` passed on macOS. I did not run it on Linux and Windows.
 - Not done: no test with a real pi. The work item says the checks must pass on Linux and Windows too.
 
+### Orchestrator checks after the merge
+
+- `main` at `dcf0717f` (WI-159 to WI-162): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on each branch; clippy, the node tests and the agent action tests ok on the merge.
+
 ## Follow-ups
 
 - Run `scripts/check-all.sh` on Linux and Windows.
