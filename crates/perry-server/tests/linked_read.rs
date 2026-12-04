@@ -1476,3 +1476,412 @@ async fn the_view_right_of_the_user_of_the_last_prompt_decides_the_read_of_a_lin
         "forbidden"
     );
 }
+
+// ---- the files (WI-154) ----
+
+struct Files<'a> {
+    thread: Option<&'a str>,
+    project: Option<&'a str>,
+    workspace: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    offset: Option<usize>,
+}
+
+impl<'a> Files<'a> {
+    fn thread(thread: &'a str, path: &'a str) -> Self {
+        Self {
+            thread: Some(thread),
+            project: None,
+            workspace: None,
+            path,
+            query: None,
+            offset: None,
+        }
+    }
+
+    fn project(project: &'a str, path: &'a str) -> Self {
+        Self {
+            thread: None,
+            project: Some(project),
+            ..Self::thread("", path)
+        }
+    }
+}
+
+impl H {
+    async fn files(&self, ws: &str, sender: &str, f: Files<'_>) -> RunnerResponse {
+        self.state
+            .handle(
+                self.wid(ws),
+                RunnerRequest::ReadWorkspaceFiles {
+                    session_id: sender.parse().unwrap(),
+                    thread: f.thread.map(str::to_owned),
+                    project: f.project.map(str::to_owned),
+                    workspace: f.workspace.map(str::to_owned),
+                    path: f.path.to_owned(),
+                    query: f.query.map(str::to_owned),
+                    offset: f.offset,
+                    limit: Some(7),
+                },
+            )
+            .await
+    }
+
+    /// A session with a worktree.
+    async fn worktree_session(&self, who: &str, project: &str) -> String {
+        let (st, v) = self
+            .call(
+                who,
+                Method::POST,
+                &format!("/projects/{project}/sessions"),
+                Some(json!({"mode": "worktree", "model": "m0", "title": "Tree"})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn worktree_path(&self, session: &str) -> String {
+        let row = self.db.get_session(session).await.unwrap().unwrap();
+        self.db
+            .get_worktree(row.worktree_id.as_deref().expect("a worktree"))
+            .await
+            .unwrap()
+            .unwrap()
+            .path
+    }
+
+    async fn project_path(&self, project: &str) -> String {
+        self.db.get_project(project).await.unwrap().unwrap().path
+    }
+
+    fn file_calls(&self) -> Vec<(WorkspaceId, String, String, Option<String>, Option<usize>)> {
+        self.runner
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::ReadWorkspaceFiles {
+                    workspace,
+                    root,
+                    path,
+                    query,
+                    limit,
+                    ..
+                } => Some((workspace, root, path, query, limit)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn files_of(response: RunnerResponse) -> Value {
+    match response {
+        RunnerResponse::WorkspaceFiles { result } => result,
+        other => panic!("expected files, got {other:?}"),
+    }
+}
+
+fn dir_result() -> Value {
+    json!({"kind": "dir", "path": "", "entries": [{"name": "a.txt", "kind": "file", "size": 3}],
+        "total_entries": 1, "truncated": false})
+}
+
+#[tokio::test]
+async fn a_worktree_is_read_with_the_root_from_the_database() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.worktree_session(&h.bob, &h.project_b).await;
+    let root = h.worktree_path(&target).await;
+    h.runner.set_workspace_files(h.wid(&h.b), dir_result());
+    let result = files_of(h.files(&h.a, &sender, Files::thread(&target, "src")).await);
+    assert_eq!(result["kind"], "dir");
+    assert_eq!(result["workspace"]["slug"], "fabrum");
+    assert_eq!(result["own"], false);
+    assert_eq!(result["source"]["kind"], "worktree");
+    assert_eq!(result["source"]["thread"]["id"], json!(target));
+    // The runner of B got the root of the database and the path of the model. The root is not
+    // in the answer.
+    assert_eq!(
+        h.file_calls(),
+        vec![(h.wid(&h.b), root.clone(), "src".to_owned(), None, Some(7))]
+    );
+    assert!(!result.to_string().contains(&root));
+    // The own workspace goes through the runner of the own workspace.
+    let own = h.worktree_session(&h.owner, &h.project_a).await;
+    h.runner.set_workspace_files(h.wid(&h.a), dir_result());
+    let result = files_of(h.files(&h.a, &sender, Files::thread(&own, "")).await);
+    assert_eq!(result["own"], true);
+    assert_eq!(h.file_calls()[1].0, h.wid(&h.a));
+    // A search passes the query and the path.
+    let mut search = Files::thread(&target, "");
+    search.query = Some("\"two words\" x");
+    h.runner
+        .set_workspace_files(h.wid(&h.b), json!({"kind": "search", "hits": []}));
+    files_of(h.files(&h.a, &sender, search).await);
+    let calls = h.file_calls();
+    assert_eq!(calls[2].3.as_deref(), Some("\"two words\" x"));
+}
+
+#[tokio::test]
+async fn a_delegate_and_a_side_chat_read_the_worktree_of_the_parent() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let parent = h.worktree_session(&h.owner, &h.project_a).await;
+    let root = h.worktree_path(&parent).await;
+    let (st, side) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/sessions/{parent}/side-chats"),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{side}");
+    let side = side["id"].as_str().unwrap().to_owned();
+    h.runner.set_workspace_files(h.wid(&h.a), dir_result());
+    let result = files_of(h.files(&h.a, &sender, Files::thread(&side, "")).await);
+    assert_eq!(result["source"]["thread"]["id"], json!(side));
+    assert_eq!(result["source"]["worktree_of"], json!(parent));
+    assert_eq!(h.file_calls()[0].1, root);
+}
+
+#[tokio::test]
+async fn a_thread_without_a_worktree_gives_no_worktree() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    // A session in the checkout has no worktree.
+    let checkout = h.session(&h.owner, &h.project_a).await;
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&checkout, "")).await);
+    assert_eq!(code, "conflict");
+    assert!(message.starts_with("no_worktree"), "{message}");
+    // A chat has no worktree.
+    let (st, chat) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/workspaces/{}/sessions", h.a),
+            Some(json!({"model": "m0"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{chat}");
+    let chat = chat["id"].as_str().unwrap().to_owned();
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&chat, "")).await);
+    assert_eq!(code, "conflict");
+    assert!(message.starts_with("no_worktree"), "{message}");
+    assert!(h.file_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_project_is_read_by_id_and_by_name() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    h.runner.set_workspace_files(h.wid(&h.b), dir_result());
+    h.runner.set_workspace_files(h.wid(&h.a), dir_result());
+    let root_b = h.project_path(&h.project_b).await;
+    // By id.
+    let result = files_of(
+        h.files(&h.a, &sender, Files::project(&h.project_b, "docs"))
+            .await,
+    );
+    assert_eq!(result["source"]["kind"], "checkout");
+    assert_eq!(result["source"]["project"]["id"], json!(h.project_b));
+    assert_eq!(result["workspace"]["slug"], "fabrum");
+    assert_eq!(h.file_calls()[0].1, root_b);
+    // A name that both workspaces have is ambiguous.
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::project("project", "")).await);
+    assert_eq!(code, "conflict");
+    assert!(message.contains("2 projects"), "{message}");
+    // The workspace picks one (a name, a slug or an id; no case).
+    for name in ["Fabrum", "fabrum", &h.b, "FABRUM"] {
+        let mut f = Files::project("PROJECT", "");
+        f.workspace = Some(name);
+        files_of(h.files(&h.a, &sender, f).await);
+    }
+    let mut f = Files::project("project", "");
+    f.workspace = Some("own");
+    files_of(h.files(&h.a, &sender, f).await);
+    assert_eq!(h.file_calls().last().unwrap().0, h.wid(&h.a));
+    // An id with the wrong workspace, and an unknown name.
+    let mut f = Files::project(&h.project_b, "");
+    f.workspace = Some("own");
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, f).await).0,
+        "invalid_request"
+    );
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::project("nothing", "")).await).0,
+        "not_found"
+    );
+}
+
+#[tokio::test]
+async fn the_checks_of_a_file_read_run_in_order() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.worktree_session(&h.bob, &h.project_b).await;
+    h.runner.set_workspace_files(h.wid(&h.b), dir_result());
+    // The parameters.
+    let mut both = Files::thread(&target, "");
+    both.project = Some(&h.project_b);
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, both).await).0,
+        "invalid_request"
+    );
+    let none = Files {
+        thread: None,
+        ..Files::thread("", "")
+    };
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, none).await).0,
+        "invalid_request"
+    );
+    for bad in ["../x", "/etc/passwd", "a/../../b", "a\0b"] {
+        let (code, _) = error_of(h.files(&h.a, &sender, Files::thread(&target, bad)).await);
+        assert_eq!(code, "invalid_request", "{bad:?}");
+    }
+    for bad in ["", "\"open"] {
+        let mut f = Files::thread(&target, "");
+        f.query = Some(bad);
+        assert_eq!(
+            error_of(h.files(&h.a, &sender, f).await).0,
+            "invalid_request"
+        );
+    }
+    let mut f = Files::thread(&target, "");
+    f.query = Some("x");
+    f.offset = Some(3);
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, f).await).0,
+        "invalid_request"
+    );
+    // No link.
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await);
+    assert_eq!(code, "forbidden");
+    assert!(message.contains("not linked"), "{message}");
+    let (code, _) = error_of(
+        h.files(&h.a, &sender, Files::project(&h.project_b, ""))
+            .await,
+    );
+    assert_eq!(code, "forbidden");
+    // Not found.
+    let missing = "018f6b2e-7c3c-7000-8000-0000000000aa";
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::thread(missing, "")).await).0,
+        "not_found"
+    );
+    // An archived target.
+    h.link().await;
+    h.archive(&h.owner, &target).await;
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await).0,
+        "conflict"
+    );
+    assert!(h.file_calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_user_without_view_cannot_read_files() {
+    let h = H::new().await;
+    h.link().await;
+    let target = h.worktree_session(&h.bob, &h.project_b).await;
+    h.runner.set_workspace_files(h.wid(&h.b), dir_result());
+    // ann is no member of B.
+    let sender = h.session(&h.ann, &h.project_a).await;
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await);
+    assert_eq!(code, "forbidden");
+    assert_eq!(message, "user ann cannot view workspace Fabrum");
+    // The no_worktree answer does not come before the right: a checkout session of B.
+    let checkout = h.session(&h.bob, &h.project_b).await;
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::thread(&checkout, "")).await).0,
+        "forbidden"
+    );
+    let (code, _) = error_of(
+        h.files(&h.a, &sender, Files::project(&h.project_b, ""))
+            .await,
+    );
+    assert_eq!(code, "forbidden");
+    let mut f = Files::project("project", "");
+    f.workspace = Some("fabrum");
+    assert_eq!(error_of(h.files(&h.a, &sender, f).await).0, "forbidden");
+    assert!(h.file_calls().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_runner_and_a_slow_runner_give_clear_errors_for_files() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.worktree_session(&h.bob, &h.project_b).await;
+    h.runner.fail_thread_files(h.wid(&h.b), unsupported());
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await);
+    assert_eq!(code, "unsupported");
+    assert!(
+        message.contains("Fabrum") && message.contains("update"),
+        "{message}"
+    );
+    // The runner refuses the path: a bad request. A missing file: not found.
+    h.runner.fail_thread_files(
+        h.wid(&h.b),
+        RunnerError::Rejected {
+            code: "invalid_input".into(),
+            message: "the path leads outside the root".into(),
+        },
+    );
+    let (code, message) = error_of(h.files(&h.a, &sender, Files::thread(&target, "link")).await);
+    assert_eq!(code, "invalid_request");
+    assert!(message.contains("outside"), "{message}");
+    h.runner.fail_thread_files(
+        h.wid(&h.b),
+        RunnerError::Rejected {
+            code: "not_found".into(),
+            message: "no such file".into(),
+        },
+    );
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::thread(&target, "x")).await).0,
+        "not_found"
+    );
+    // A slow runner.
+    h.state.linked_read.set_timeout(Duration::from_millis(100));
+    h.runner
+        .fail_thread_files(h.wid(&h.b), RunnerError::Timeout);
+    assert_eq!(
+        error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await).0,
+        "unavailable"
+    );
+}
+
+#[tokio::test]
+async fn file_reads_share_the_rate_limit_with_transcript_reads() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.worktree_session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.runner.set_workspace_files(h.wid(&h.b), dir_result());
+    h.runner.set_thread_file_page(
+        h.wid(&h.b),
+        json!({"status": "idle", "total": 0, "items": []}),
+    );
+    for i in 0..30 {
+        let answer = if i % 2 == 0 {
+            h.files(&h.a, &sender, Files::thread(&target, "")).await
+        } else {
+            h.read(&h.a, &sender, &target).await
+        };
+        assert!(
+            !matches!(answer, RunnerResponse::Error { .. }),
+            "call {i}: {answer:?}"
+        );
+    }
+    let (code, _) = error_of(h.files(&h.a, &sender, Files::thread(&target, "")).await);
+    assert_eq!(code, "rate_limited");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &target).await).0,
+        "rate_limited"
+    );
+}

@@ -654,6 +654,30 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::ReadWorkspaceFiles {
+                id,
+                root,
+                path,
+                query,
+                offset,
+                limit,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = crate::workspace_files::run_in(
+                        &core.state.config.ws_root,
+                        &root,
+                        &path,
+                        query.as_deref(),
+                        offset,
+                        limit,
+                        crate::workspace_files::SEARCH_BUDGET,
+                    )
+                    .await
+                    .map(|result| RunnerToServer::WorkspaceFilesResult { id, result });
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::PiSchemas { id } => {
                 let core = self.clone();
                 tokio::spawn(async move {

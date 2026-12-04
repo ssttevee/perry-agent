@@ -267,6 +267,34 @@ impl RunnerRequestHandler for AppState {
                 Ok((hits, notes)) => RunnerResponse::ThreadSearch { hits, notes },
                 Err(err) => super::workspace_links::error_response(err),
             },
+            RunnerRequest::ReadWorkspaceFiles {
+                session_id,
+                thread,
+                project,
+                workspace: filter,
+                path,
+                query,
+                offset,
+                limit,
+            } => match super::linked_read::read_workspace_files(
+                self,
+                workspace,
+                session_id,
+                super::linked_read::FilesQuery {
+                    thread,
+                    project,
+                    workspace: filter,
+                    path,
+                    query,
+                    offset,
+                    limit,
+                },
+            )
+            .await
+            {
+                Ok(result) => RunnerResponse::WorkspaceFiles { result },
+                Err(err) => super::workspace_links::error_response(err),
+            },
             RunnerRequest::LinkedSessions {
                 session_id,
                 workspace: filter,
