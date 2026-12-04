@@ -1,10 +1,10 @@
 # WI-168: perry_config: SSH keys and dotfiles
 
-- Status: todo
+- Status: in-progress
 - Wave: 57
 - Depends on: 164, 166
 - Path: `crates/perry-server/src/api/agent_actions/config.rs`, the `CONFIG` block of `levels.rs`, `docker/runner/pi/perry/config-tool.ts`
-- Branch: –
+- Branch: `ssttevee/config-tool-keys-dotfiles`
 
 ## Goal
 
