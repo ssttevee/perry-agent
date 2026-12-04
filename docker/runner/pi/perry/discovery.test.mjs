@@ -436,6 +436,7 @@ test("default excludes: new patterns, image models of the catalog, and the inclu
   // An id that the catalog knows as an image model, with no image word in it.
   const c2 = buildCatalog(fixtureModule({ getBuiltinImageModels: () => [{ ...cm("openai", "paint-pro"), type: "image" }] }), undefined);
   assert.deepEqual(keepIds(p, ["paint-pro", "gpt-5"], c2), ["gpt-5"]);
+  assert.deepEqual(keepIds(p, ["openai/paint-pro", "openai/gpt-5"], c2), ["openai/gpt-5"], "a vendor prefix does not hide an image model");
   // An id that is in the chat catalog too stays.
   const c3 = buildCatalog(fixtureModule({ getBuiltinImageModels: () => [{ ...cm("openai", "gpt-5"), type: "image" }] }), undefined);
   assert.deepEqual(keepIds(p, ["gpt-5"], c3), ["gpt-5"]);

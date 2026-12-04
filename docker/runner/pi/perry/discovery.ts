@@ -395,7 +395,10 @@ export function matchCatalog(catalog: Catalog, id: string): CatalogMatch | undef
 
 /** True when the catalog knows the id only as an image or classifier model. */
 export function isCatalogNonChat(catalog: Catalog, id: string): boolean {
-  return catalog.other.has(id) && matchCatalog(catalog, id) === undefined;
+  // `vendor/model` also counts as `model`, as in the match of chat models.
+  const slash = id.indexOf("/");
+  const known = catalog.other.has(id) || (slash > 0 && catalog.other.has(id.slice(slash + 1)));
+  return known && matchCatalog(catalog, id) === undefined;
 }
 
 /**
