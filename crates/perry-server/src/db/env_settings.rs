@@ -143,7 +143,10 @@ mod tests {
         let db = db().await;
         let list = db.list_env(None).await.unwrap();
         assert_eq!(list.revision, 0);
-        assert_eq!(list.rows, vec![set("XDG_CACHE_HOME", "${PERRY_CACHE_DIR}/xdg")]);
+        assert_eq!(
+            list.rows,
+            vec![set("XDG_CACHE_HOME", "${PERRY_CACHE_DIR}/xdg")]
+        );
     }
 
     #[tokio::test]
@@ -174,7 +177,9 @@ mod tests {
         let db = db().await;
         let owner = user(&db, "o", false).await;
         let ws = workspace(&db, "w", &owner).await;
-        db.replace_env(None, &[set("A", "inst")], 0, "u").await.unwrap();
+        db.replace_env(None, &[set("A", "inst")], 0, "u")
+            .await
+            .unwrap();
         let own = [
             set("A", "ws"),
             EnvRow {
@@ -186,7 +191,10 @@ mod tests {
         let list = db.replace_env(Some(&ws.id), &own, 0, "u").await.unwrap();
         assert_eq!(list.revision, 1);
         assert_eq!(list.rows, own.to_vec());
-        assert_eq!(db.list_env(None).await.unwrap().rows, vec![set("A", "inst")]);
+        assert_eq!(
+            db.list_env(None).await.unwrap().rows,
+            vec![set("A", "inst")]
+        );
     }
 
     #[tokio::test]

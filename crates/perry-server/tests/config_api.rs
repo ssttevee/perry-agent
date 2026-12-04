@@ -182,6 +182,7 @@ impl H {
                     workspace,
                     layers,
                     secrets,
+                    ..
                 } => Some((workspace, layers, secrets)),
                 _ => None,
             })

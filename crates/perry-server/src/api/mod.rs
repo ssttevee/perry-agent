@@ -22,6 +22,7 @@ mod attachments;
 mod children;
 mod config;
 mod delegates;
+mod env_settings;
 mod error;
 mod executor_conn;
 pub mod executor_hub;
@@ -239,6 +240,14 @@ pub fn router(state: AppState) -> Router {
             get(config::get_global)
                 .put(config::put_global)
                 .delete(config::delete_global),
+        )
+        .route(
+            "/config/global/env",
+            get(env_settings::get_global).put(env_settings::put_global),
+        )
+        .route(
+            "/workspaces/{ws}/env",
+            get(env_settings::get_workspace).put(env_settings::put_workspace),
         )
         .route("/config/global/secrets", get(secrets::list_global))
         .route(

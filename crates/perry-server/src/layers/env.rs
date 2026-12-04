@@ -149,7 +149,11 @@ mod tests {
 
     #[test]
     fn unset_removes_the_instance_variable_only_for_the_workspace() {
-        let m = merge(&[set("A", "1"), set("B", "2")], &[unset("A"), unset("Z")], "ws1");
+        let m = merge(
+            &[set("A", "1"), set("B", "2")],
+            &[unset("A"), unset("Z")],
+            "ws1",
+        );
         assert_eq!(pairs(&m), vec![("B", "2", EnvSource::Instance)]);
         assert_eq!(m.inherited.len(), 2);
     }
@@ -181,7 +185,10 @@ mod tests {
         assert_eq!(replace_workspace_token("{", "w"), "{");
         assert_eq!(replace_workspace_token("ü{WORKSPACE}ü", "w"), "üwü");
         // The replaced text is not scanned again.
-        assert_eq!(replace_workspace_token("{WORKSPACE}", "{WORKSPACE}"), "{WORKSPACE}");
+        assert_eq!(
+            replace_workspace_token("{WORKSPACE}", "{WORKSPACE}"),
+            "{WORKSPACE}"
+        );
     }
 
     #[test]

@@ -170,7 +170,15 @@ mod tests {
         assert_eq!(check_name("A-B"), Err(NameError::Invalid));
         assert_eq!(check_name(&"A".repeat(128)), Ok(()));
         assert_eq!(check_name(&"A".repeat(129)), Err(NameError::Invalid));
-        for reserved in ["PERRY_CACHE_DIR", "PI_OFFLINE", "PATH", "HOME", "USER", "SHELL", "PWD"] {
+        for reserved in [
+            "PERRY_CACHE_DIR",
+            "PI_OFFLINE",
+            "PATH",
+            "HOME",
+            "USER",
+            "SHELL",
+            "PWD",
+        ] {
             assert_eq!(check_name(reserved), Err(NameError::Reserved), "{reserved}");
         }
         assert_eq!(check_name("PERRY"), Ok(()));

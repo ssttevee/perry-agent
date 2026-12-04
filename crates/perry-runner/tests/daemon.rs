@@ -1154,6 +1154,7 @@ async fn sync_config_over_the_wire() {
                 provider_keys: [("anthropic".to_owned(), "k".to_owned())].into(),
                 git_credentials: Vec::new(),
             },
+            None,
         )
         .await
         .unwrap();
@@ -1168,6 +1169,7 @@ async fn sync_config_over_the_wire() {
         .sync_config(
             vec![layer(ConfigScope::Global, "auth.json", Some("{}"))],
             Default::default(),
+            None,
         )
         .await;
     assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
@@ -1360,7 +1362,7 @@ async fn models_cache_for_each_cwd_and_drop_on_sync_config() {
         "another cwd, another process"
     );
     client
-        .sync_config(Vec::new(), Default::default())
+        .sync_config(Vec::new(), Default::default(), None)
         .await
         .unwrap();
     client.models(a.clone()).await.unwrap();
@@ -1733,6 +1735,7 @@ async fn a_new_key_restarts_the_idle_pi_before_the_next_prompt() {
         .sync_config(
             vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
             Default::default(),
+            None,
         )
         .await
         .unwrap();
@@ -1747,6 +1750,7 @@ async fn a_new_key_restarts_the_idle_pi_before_the_next_prompt() {
         .sync_config(
             vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
             keys.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -1757,6 +1761,7 @@ async fn a_new_key_restarts_the_idle_pi_before_the_next_prompt() {
         .sync_config(
             vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
             keys,
+            None,
         )
         .await
         .unwrap();

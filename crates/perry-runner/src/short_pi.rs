@@ -34,6 +34,7 @@ pub async fn with_session<T>(
     agent_dir: &Path,
     cwd: &Path,
     extension: Option<&Path>,
+    env: &std::collections::BTreeMap<String, String>,
     op: impl AsyncFnOnce(&PiSession) -> Result<T>,
 ) -> Result<T> {
     let mut backend = PiBackend::new(pi_bin).with_command_timeout(COMMAND_TIMEOUT);
@@ -45,6 +46,8 @@ pub async fn with_session<T>(
         no_session: true,
         ..SessionConfig::default()
     };
+    // The settings first: the agent dir of the runner wins.
+    config.env.extend(env.clone());
     config.env.insert(
         "PI_CODING_AGENT_DIR".to_owned(),
         agent_dir.display().to_string(),

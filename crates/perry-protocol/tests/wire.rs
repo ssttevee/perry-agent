@@ -576,11 +576,38 @@ fn server_to_runner_all_variants() {
                     password: "t".into(),
                 }],
             },
+            env: None,
         },
         json!({"type": "sync_config", "id": 10,
                "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}],
                "secrets": {"provider_keys": {"anthropic": "k"},
                            "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}),
+    );
+    // The environment settings (WI-149): `None` is absent, an empty map is `{}`.
+    check(
+        ServerToRunner::SyncConfig {
+            id: RequestId(11),
+            layers: Vec::new(),
+            secrets: Default::default(),
+            env: Some(
+                [(
+                    "XDG_CACHE_HOME".to_owned(),
+                    "${PERRY_CACHE_DIR}/xdg".to_owned(),
+                )]
+                .into(),
+            ),
+        },
+        json!({"type": "sync_config", "id": 11, "layers": [], "secrets": {},
+               "env": {"XDG_CACHE_HOME": "${PERRY_CACHE_DIR}/xdg"}}),
+    );
+    check(
+        ServerToRunner::SyncConfig {
+            id: RequestId(12),
+            layers: Vec::new(),
+            secrets: Default::default(),
+            env: Some(Default::default()),
+        },
+        json!({"type": "sync_config", "id": 12, "layers": [], "secrets": {}, "env": {}}),
     );
     check(
         ServerToRunner::Ping { id: RequestId(9) },

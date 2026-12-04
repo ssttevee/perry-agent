@@ -22,8 +22,9 @@ pub async fn query(
     agent_dir: &Path,
     cwd: &Path,
     extension: Option<&Path>,
+    env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<SlashCommand>> {
-    with_session(pi_bin, agent_dir, cwd, extension, async |session| {
+    with_session(pi_bin, agent_dir, cwd, extension, env, async |session| {
         let response = session.send(json!({"type": "get_commands"})).await?;
         parse(&data_of(&response, "get_commands")?)
     })
@@ -37,9 +38,12 @@ pub async fn cached(
     agent_dir: &Path,
     cwd: &Path,
     extension: Option<&Path>,
+    env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Vec<SlashCommand>> {
     cache
-        .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd, extension).await)
+        .get_or_query(cwd, async || {
+            query(pi_bin, agent_dir, cwd, extension, env).await
+        })
         .await
 }
 

@@ -21,6 +21,8 @@ pub enum Action {
     ManageMembers,
     /// Manage the workspace secrets.
     ManageSecrets,
+    /// Change the environment settings of the workspace (WI-149).
+    ManageEnv,
     /// Delete or archive the workspace.
     DeleteWorkspace,
     /// Edit the global config layer. Instance admin only. Needs no workspace.
@@ -47,9 +49,10 @@ pub fn role_allows(role: Role, action: Action) -> bool {
         | Action::ManageProjects
         | Action::ManageSchedules
         | Action::ManageWorkspaceConfig => matches!(role, Role::Owner | Role::Editor),
-        Action::ManageMembers | Action::ManageSecrets | Action::DeleteWorkspace => {
-            role == Role::Owner
-        }
+        Action::ManageMembers
+        | Action::ManageSecrets
+        | Action::ManageEnv
+        | Action::DeleteWorkspace => role == Role::Owner,
         Action::EditGlobalConfig | Action::CreateWorkspaceForOthers => false,
     }
 }

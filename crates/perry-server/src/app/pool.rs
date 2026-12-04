@@ -216,9 +216,10 @@ impl RunnerClient for HookRunner {
         _: WorkspaceId,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        env: Option<std::collections::BTreeMap<String, String>>,
     ) -> Result<(), RunnerError> {
         self.client
-            .sync_config(layers, secrets)
+            .sync_config(layers, secrets, env)
             .await
             .map_err(map_err)
     }
@@ -2297,11 +2298,12 @@ impl RunnerClient for RunnerPool {
         workspace: WorkspaceId,
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
+        env: Option<std::collections::BTreeMap<String, String>>,
     ) -> Result<(), RunnerError> {
         // A config write must not start a runner. The connect hook pushes the state later.
         self.existing(workspace)
             .await?
-            .sync_config(layers, secrets)
+            .sync_config(layers, secrets, env)
             .await
             .map_err(map_err)
     }

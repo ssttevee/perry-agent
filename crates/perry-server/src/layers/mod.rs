@@ -213,7 +213,10 @@ pub async fn push_workspace(
     let id = workspace.to_string();
     let layers = layer_snapshot(db, &id).await?;
     let secrets = runner_secrets(db, &id).await?;
-    runner.sync_config(workspace, layers, secrets).await?;
+    let env = env::effective(db, &id).await?.to_map();
+    runner
+        .sync_config(workspace, layers, secrets, Some(env))
+        .await?;
     Ok(())
 }
 

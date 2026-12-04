@@ -130,6 +130,9 @@ pub struct TerminalMeta {
     pub created_by: Option<UserId>,
     /// An RFC 3339 time. Empty when the server gave none.
     pub created_at: String,
+    /// The environment settings for the shell (design-v9 section 11.4). They go first: the
+    /// variables that the runner sets for the terminal win.
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// The kept output of a terminal.
@@ -304,6 +307,9 @@ impl Terminals {
         let mut cmd = CommandBuilder::new(&shell.program);
         cmd.args(&shell.args);
         cmd.cwd(cwd);
+        for (name, value) in &meta.env {
+            cmd.env(name, value);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         // A shell in a non-UTF-8 locale reads the bytes of a non-ASCII character as separate
