@@ -35,7 +35,7 @@ pub async fn list(
     Auth(user): Auth,
     Path(ws): Path<WorkspaceId>,
     Query(q): Query<ListSessionsQuery>,
-) -> ApiResult<Json<List<p::Session>>> {
+) -> ApiResult<Json<SessionList>> {
     let ws_id = ws.to_string();
     st.authorize(&user, &ws_id, Action::View).await?;
     // Delegates are not top-level sessions. `parent` lists the delegates of one session.
@@ -44,24 +44,33 @@ pub async fn list(
         (None, Some(true)) => db::DelegateFilter::Include,
         (None, _) => db::DelegateFilter::Exclude,
     };
-    let rows = st
-        .db
-        .list_sessions(SessionFilter {
-            delegates,
-            workspace_id: Some(ws_id),
-            project_id: q.project.map(|p| p.to_string()),
-            status: q.status.map(mapping::status_to_db),
-            trigger: q.trigger.map(mapping::trigger_to_db),
-            archived: q.archived,
-            limit: Some(LIST_LIMIT),
-            offset: None,
-        })
-        .await?;
+    // The list shows the shared sessions and the private sessions of the caller. An admin gets
+    // the count of the private sessions of other users, and nothing else about them.
+    let filter = SessionFilter {
+        delegates,
+        workspace_id: Some(ws_id),
+        project_id: q.project.map(|p| p.to_string()),
+        status: q.status.map(mapping::status_to_db),
+        trigger: q.trigger.map(mapping::trigger_to_db),
+        archived: q.archived,
+        limit: Some(LIST_LIMIT),
+        offset: None,
+        viewer: Some(user.user_id.clone()),
+    };
+    let rows = st.db.list_sessions(filter.clone()).await?;
+    let hidden_private = if user.is_admin {
+        st.db.count_hidden_private(&filter, &user.user_id).await?
+    } else {
+        0
+    };
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         items.push(st.session_view(row).await?);
     }
-    Ok(Json(List { items }))
+    Ok(Json(SessionList {
+        items,
+        hidden_private,
+    }))
 }
 
 pub async fn get(
@@ -142,8 +151,7 @@ pub async fn create_chat(
         thinking: req.thinking,
         client_request_id: req.client_request_id,
         attachments: req.attachments,
-        // WI-156 reads `private` of the chat request here.
-        private: false,
+        private: req.private,
     };
     create_inner(&st, &user, req, CreateTarget::Chat(ws_id)).await
 }
@@ -202,6 +210,7 @@ async fn create_inner(
         user,
         &link_workspace,
         None,
+        req.private,
         &req.links,
         p::PromptBehavior::Prompt,
     )
@@ -242,6 +251,7 @@ async fn create_inner(
                     schedule_run_id: None,
                     created_by: user.user_id.clone(),
                     client_request_id: req.client_request_id.clone(),
+                    private: req.private,
                 },
             )
             .await
@@ -255,6 +265,7 @@ async fn create_inner(
                     model: req.model.clone(),
                     created_by: user.user_id.clone(),
                     client_request_id: req.client_request_id.clone(),
+                    private: req.private,
                 },
             )
             .await
@@ -388,6 +399,8 @@ pub(crate) struct NewSessionParams<'a> {
     pub schedule_run_id: Option<String>,
     pub created_by: String,
     pub client_request_id: Option<String>,
+    /// Make a private session of `created_by`.
+    pub private: bool,
 }
 
 /// Make the worktree (if needed), the session row and the pi process.
@@ -467,6 +480,7 @@ pub(crate) async fn create_session_core(
             schedule_run_id: params.schedule_run_id.clone(),
             created_by: params.created_by.clone(),
             client_request_id: params.client_request_id.clone(),
+            private: params.private,
         })
         .await
     {
@@ -540,6 +554,7 @@ struct ChatParams<'a> {
     model: Option<String>,
     created_by: String,
     client_request_id: Option<String>,
+    private: bool,
 }
 
 /// The directory of a chat: `<ws_root>/chats/<slug>`.
@@ -595,6 +610,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
             schedule_run_id: None,
             created_by: params.created_by.clone(),
             client_request_id: params.client_request_id.clone(),
+            private: params.private,
         })
         .await
     {
@@ -932,6 +948,7 @@ pub async fn prompt(
         &user,
         &row.workspace_id,
         Some(&row.id),
+        row.private,
         &req.links,
         req.behavior,
     )
@@ -1374,6 +1391,28 @@ pub async fn update(
             "an archive cannot be undone",
         ));
     }
+    // A shared session cannot become private: other people can have put input into its
+    // context (design v10 section 2.2). Refuse before any other change, too.
+    if req.private == Some(true) && !row.private {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            "private_final",
+            "a shared session cannot become private",
+        ));
+    }
+    if req.private == Some(false) && row.private {
+        // Only the owner reaches this point (`session_access`). The children follow, in one
+        // transaction.
+        let changed = st.db.make_session_shared(&row.id).await?;
+        for child in changed.iter().filter(|c| c.id != row.id) {
+            st.publish_session_updated(child).await;
+        }
+        row = st
+            .db
+            .get_session(&row.id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("session"))?;
+    }
     if let Some(title) = req.title {
         let title = (!title.trim().is_empty()).then_some(title);
         row = st
@@ -1593,15 +1632,39 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
     Ok(())
 }
 
+/// Query of `DELETE /sessions/{s}`.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct DeleteQuery {
+    /// An instance admin deletes a private session of another user (design v10 section 2.2).
+    #[serde(default)]
+    force: bool,
+}
+
 /// `DELETE` removes the row of an archived session.
+///
+/// An instance admin who is not the owner can delete a private session with `?force=true`,
+/// for example after a user left. The server archives the session first. The admin cannot
+/// see or change the session in any other way. Without `force`, or for another user, the
+/// session is "not found".
 pub async fn delete(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(sid): Path<SessionId>,
+    Query(q): Query<DeleteQuery>,
 ) -> ApiResult<Json<Empty>> {
     let (row, _) = st
-        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .session_access_any(&user, &sid.to_string(), Action::UseSessions, true)
         .await?;
+    let forced = !row.visible_to(&user.user_id);
+    if forced && !(q.force && user.is_admin) {
+        return Err(ApiErr::not_found("session"));
+    }
+    let row = if forced && row.archived_at.is_none() {
+        // The owner cannot archive it now. The cleanup is the one of an archive.
+        archive(&st, &row).await?
+    } else {
+        row
+    };
     if row.archived_at.is_none() {
         return Err(ApiErr::conflict("archive the session before you delete it"));
     }

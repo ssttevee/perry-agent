@@ -1968,6 +1968,7 @@ async fn a_fork_that_perry_made_keeps_its_own_file() {
             schedule_run_id: None,
             created_by: h.owner.clone(),
             client_request_id: None,
+            private: false,
         })
         .await
         .unwrap();

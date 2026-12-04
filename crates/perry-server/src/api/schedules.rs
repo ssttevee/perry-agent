@@ -107,6 +107,7 @@ pub async fn list(
         .db
         .list_schedules(db::ScheduleFilter {
             workspace_id: Some(ws_id),
+            viewer: Some(user.user_id.clone()),
             ..Default::default()
         })
         .await?;
@@ -163,6 +164,7 @@ pub async fn create(
             enabled: req.enabled,
             next_run_at,
             created_by: user.user_id.clone(),
+            private: req.private,
         })
         .await
         .map_err(|e| match e {

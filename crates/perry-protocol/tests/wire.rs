@@ -216,6 +216,30 @@ fn enum_wire_names() {
 }
 
 #[test]
+fn private_session_flag() {
+    // A private session has the flag. A shared session leaves it out (`test_session_json`).
+    let mut value = test_session();
+    value.private = true;
+    let mut fixture = test_session_json();
+    fixture["private"] = json!(true);
+    check(value, fixture);
+    // An older server leaves the field out: the session is shared.
+    let parsed: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert!(!parsed.private);
+    // An older client ignores the field (a struct without it reads the same JSON).
+    #[derive(serde::Deserialize)]
+    struct Old {
+        id: String,
+    }
+    let mut with_flag = test_session_json();
+    with_flag["private"] = json!(true);
+    assert_eq!(
+        serde_json::from_value::<Old>(with_flag).unwrap().id,
+        SESSION
+    );
+}
+
+#[test]
 fn session_with_a_parent() {
     let mut value = test_session();
     value.trigger = SessionTrigger::Delegate;
@@ -1205,6 +1229,7 @@ fn schedule_entity() {
             created_by: Some(user()),
             created_at: "2026-11-28T10:00:00Z".into(),
             revision: 2,
+            private: false,
         },
         json!({"id": SCHEDULE, "workspace_id": WS, "project_id": null, "name": "Nightly",
                "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run", "model": null,

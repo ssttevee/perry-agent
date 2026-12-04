@@ -303,7 +303,9 @@ impl AppState {
         Ok((project, workspace))
     }
 
-    /// Load a session and check the access to its workspace.
+    /// Load a session and check the access to its workspace and its visibility. A private
+    /// session of another user is "not found", also for an instance admin (design v10 section
+    /// 2.2). Every route of a session goes through this function.
     pub async fn session_access(
         &self,
         user: &AuthenticatedUser,
@@ -311,11 +313,43 @@ impl AppState {
         action: Action,
         write: bool,
     ) -> ApiResult<(db::Session, db::Workspace)> {
+        self.session_access_inner(user, session_id, action, write, false)
+            .await
+    }
+
+    /// Like [`AppState::session_access`], but an instance admin also gets a private session of
+    /// another user. Only the forced delete uses it, and it checks the rest itself. Other
+    /// users get 404 as before.
+    pub(super) async fn session_access_any(
+        &self,
+        user: &AuthenticatedUser,
+        session_id: &str,
+        action: Action,
+        write: bool,
+    ) -> ApiResult<(db::Session, db::Workspace)> {
+        self.session_access_inner(user, session_id, action, write, user.is_admin)
+            .await
+    }
+
+    async fn session_access_inner(
+        &self,
+        user: &AuthenticatedUser,
+        session_id: &str,
+        action: Action,
+        write: bool,
+        skip_visibility: bool,
+    ) -> ApiResult<(db::Session, db::Workspace)> {
         let session = self
             .db
             .get_session(session_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("session"))?;
+        // The visibility rule comes before the right in the workspace. A user who lacks the
+        // right gets 404 for a private session, as for a session that does not exist, and not
+        // 403, which would show that the session exists.
+        if !skip_visibility && !session.visible_to(&user.user_id) {
+            return Err(ApiErr::not_found("session"));
+        }
         let workspace = if write {
             self.authorize_write(user, &session.workspace_id, action)
                 .await
@@ -345,6 +379,11 @@ impl AppState {
             .get_schedule(schedule_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("schedule"))?;
+        // A private schedule is visible only to its owner (design v10 section 2.2). The rule
+        // comes before the right in the workspace, so the answer is 404 for every other user.
+        if schedule.private && schedule.created_by != user.user_id {
+            return Err(ApiErr::not_found("schedule"));
+        }
         let workspace = if write {
             self.authorize_write(user, &schedule.workspace_id, action)
                 .await
@@ -385,11 +424,30 @@ impl AppState {
         };
         let topics = [Topic::Session(view.id), Topic::Workspace(view.workspace_id)];
         let workspace = view.workspace_id;
-        self.hub.publish(
+        self.publish_for_session(
+            row,
             workspace,
             &topics,
             &ServerMsg::SessionUpdated { session: view },
         );
+    }
+
+    /// Send a message about a session. A shared session goes to all subscribers of `topics`. A
+    /// private session goes only to the connections of its owner, so the workspace topic never
+    /// shows it to another user (design v10 section 2.2).
+    pub fn publish_for_session(
+        &self,
+        row: &db::Session,
+        workspace: WorkspaceId,
+        topics: &[Topic],
+        msg: &ServerMsg,
+    ) {
+        if row.private {
+            self.hub
+                .publish_to_user(&row.created_by, workspace, topics, msg);
+        } else {
+            self.hub.publish(workspace, topics, msg);
+        }
     }
 
     /// Send `session_updated` for the parent of a child session. The count of the children of

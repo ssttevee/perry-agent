@@ -86,7 +86,14 @@ pub async fn fork(
     // different sources do not pick the same number.
     static TITLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let title_guard = TITLE_LOCK.lock().await;
-    let title = match unique_title(&st, &source, fork_title(source.title.as_deref())).await {
+    let title = match unique_title(
+        &st,
+        &source,
+        &user.user_id,
+        fork_title(source.title.as_deref()),
+    )
+    .await
+    {
         Ok(title) => title,
         Err(err) => {
             undo_place(&st, ws, &place).await;
@@ -109,6 +116,8 @@ pub async fn fork(
             schedule_run_id: None,
             created_by: user.user_id.clone(),
             client_request_id: None,
+            // A fork of a private session is private (the user is the owner).
+            private: source.private,
         })
         .await;
     drop(title_guard);
@@ -310,6 +319,7 @@ fn fork_title(source: Option<&str>) -> Option<String> {
 async fn unique_title(
     st: &AppState,
     source: &db::Session,
+    user_id: &str,
     title: Option<String>,
 ) -> ApiResult<Option<String>> {
     let Some(base) = title else { return Ok(None) };
@@ -319,6 +329,8 @@ async fn unique_title(
             delegates: db::DelegateFilter::Exclude,
             workspace_id: Some(source.workspace_id.clone()),
             archived: Some(false),
+            // The titles of the private sessions of other users stay hidden.
+            viewer: Some(user_id.to_owned()),
             ..Default::default()
         })
         .await?;

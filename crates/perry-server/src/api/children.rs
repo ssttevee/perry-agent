@@ -49,6 +49,7 @@ pub async fn list(
             delegates: db::DelegateFilter::Of(row.id.clone()),
             workspace_id: Some(row.workspace_id.clone()),
             archived: q.archived,
+            viewer: Some(user.user_id.clone()),
             ..Default::default()
         })
         .await?;

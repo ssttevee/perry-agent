@@ -402,6 +402,9 @@ pub struct Schedule {
     /// (an older server) is 0.
     #[serde(default)]
     pub revision: u64,
+    /// A private schedule makes private sessions of its owner (design v10 section 2.2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

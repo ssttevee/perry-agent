@@ -35,6 +35,7 @@ Perry is a self-hosted manager for coding agents. It wraps the [pi](https://gith
 | Member | A user with a role in a workspace: `owner`, `editor` or `viewer`. |
 | Project | One git repository in a workspace. |
 | Session | One pi conversation. It belongs to one project. It has a fixed working directory. |
+| Private session | A session that only its owner (`created_by`) can see and prompt (section 7, `docs/design-v10.md` section 2). |
 | Worktree | An optional git worktree that a session creates for itself. |
 | Runner | The container for one workspace. It runs `perry-runner`, pi processes and a Docker daemon. |
 | Schedule | A cron rule that starts a session in a workspace. |
@@ -90,7 +91,8 @@ sessions(id, workspace_id, project_id NULL, pi_session_id, pi_session_file, titl
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
          parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count,
-         forked_from NULL)
+         forked_from NULL, private)
+         -- private: 0 or 1, migration 0156 (section 7).
          -- project_id is NULL for a chat (a session without a project, section 11).
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
               seen_rev NULL, version)              -- per user; cascade on delete
@@ -103,7 +105,7 @@ session_links(session_id, target_session_id, created_by, created_at, prompt_id N
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
           worktree_mode[fresh_worktree|fixed_branch|checkout], branch NULL,
           overlap[skip|queue|parallel], catch_up[skip|run_once], enabled,
-          next_run_at, created_by, created_at)
+          next_run_at, created_by, created_at, private)   -- private: migration 0156
 schedule_runs(id, schedule_id, session_id NULL, planned_at, started_at, finished_at, outcome)
 config_files(id, scope[global|workspace], workspace_id NULL, path, content, updated_by, updated_at)
 secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updated_at)
@@ -160,6 +162,8 @@ Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perr
 | Edit the global config, create workspaces for others | no | no | no | yes |
 
 Any user can create a workspace. The creator becomes its owner.
+
+Private sessions (WI-156, `docs/design-v10.md` section 2) are an exception to the first row. A person sets `private` when they create a session or a chat. Only the owner (`sessions.created_by`) can see and use a private session. Every other user gets 404 on each route of it, as for a session that does not exist. This includes instance admins and the owners of the workspace. The workspace role still applies to the owner: a viewer cannot create a session. An instance admin can delete a private session of another user with `DELETE /sessions/{s}?force=true`, and the session list of an admin has only the count `hidden_private`. One rule decides all of this: `Session::visible_to` (database model), used by `AppState::session_access` for each route, by the session lists and by the WebSocket hub. The children and the forks of a private session, and the sessions of a private schedule, are private with the same owner. A private session is shared later with `PATCH {private: false}`; the other way is not possible. Limit: this is privacy in the API and in the app, not isolation. The sessions of a workspace share one container, so a shell in a shared session can read the files of a private session.
 
 ## 8. Workspace runner
 
@@ -306,6 +310,7 @@ Two workspaces can be linked by a person (an owner of both, or an admin). The li
 - New session (WI-155, `docs/design-v9.md` section 12.2): `message_session {project, text, workspace?, title?}` without `session` starts a new top-level session in a project of a linked workspace, or of the own workspace. The server makes the session with `create_session_core` (the code of the app: a new worktree, the branch rules of the project, the model of pi), sends `text` as the first prompt with the sender note, and answers with the new session id. One asking session can start 5 sessions in one hour. The record of the start is in `workspace_messages` (migration `0155`).
 - The server checks the sessions and the workspaces, the link, the right of the user (`UseSessions` in the target workspace, for the user of the last prompt of the sender session) and the rate limit (20 messages for each sender session and 60 for each link in 10 minutes). It then sends the message as a prompt, with the same locks and the same start of a stopped target as the prompt route.
 - Read and search (WI-146, `docs/design-v9.md` section 9): `read_thread` takes the id of a session of a linked workspace, and `read_thread {query}` searches the transcripts of the own and the linked workspaces (`workspace` names one workspace, `thread` one thread). The runner asks the server (`ReadLinkedThread`, `SearchThreads`). The server checks the link, the archive state and the `View` right of the user (the user of the last prompt of the asking session). It then sends `ReadThreadFile` or `SearchThreadFiles` to the runner of the workspace that has the files, with the paths from its database. That runner reads the files without a pi process, and only inside its session directory. A search waits 5 seconds for each workspace, and the answer has a note for each workspace that it did not cover. One session can make 30 reads and searches across workspaces in one minute.
+- Private sessions (WI-156): a private session is reachable from an agent only for a private session of the same owner (`Session::open_to_session`). This holds for `read_thread` (read, search, and the file reads of a thread), `list_linked_sessions`, `message_session`, the readable set and thread links. Any other asking session gets the answer for a session that does not exist, and a search or a list leaves the session out. A session that a private session starts with `message_session {project, text}` is private, with the same owner.
 - The prompt command is `/perry-workspace-message <delivery id>` and has the key `perry_workspace_message`. The runner removes the key and keeps the message. The extension command reads it and makes the custom message `perry-workspace-message` with `pi.sendMessage` (`deliverAs` steer or followUp for a target that runs). So the delivery does not depend on a hook of `before_agent_start`, and it works for all three modes.
 
 ### 9.4 Extension UI requests
@@ -554,10 +559,10 @@ POST              /workspaces/{ws}/pi/provider-models  {base_url, api_key?} → 
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
-GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=&parent=&include_delegates=
-POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?, thinking?, client_request_id?} → Session + prompt_error? (201; 200 for a repeated client_request_id)
-POST  /workspaces/{ws}/sessions        {title?, model?, prompt?, thinking?, client_request_id?} → a chat: Session with project_id null + prompt_error? (201; 200 for a repeat)
-GET|PATCH|DELETE /sessions/{s}         PATCH {title?, archived?} → Session + restored_from? (branch|base_commit|base_tip|existing; set when a restore made the worktree again).
+GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=&parent=&include_delegates=   {items, hidden_private?}; no private session of another user; `hidden_private` (admin only) counts them
+POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?, thinking?, client_request_id?, private?} → Session + prompt_error? (201; 200 for a repeated client_request_id)
+POST  /workspaces/{ws}/sessions        {title?, model?, prompt?, thinking?, client_request_id?, private?} → a chat: Session with project_id null + prompt_error? (201; 200 for a repeat)
+GET|PATCH|DELETE /sessions/{s}         PATCH {title?, archived?, private?} (`private: false` only, owner only) → Session + restored_from? (branch|base_commit|base_tip|existing; set when a restore made the worktree again).
                                        Restore errors: 409 worktree_path_exists, 409 base_missing, the usual runner codes.
 GET   /sessions/{s}/delegates          the delegate sessions of a session, oldest first
 GET   /sessions/{s}/children?archived= the delegates and side chats of a session, newest first; View right

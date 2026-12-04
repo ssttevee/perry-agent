@@ -39,7 +39,7 @@ use super::error::{ApiErr, ApiResult};
 use super::mapping;
 use super::runner::RunnerError;
 use super::state::AppState;
-use super::workspace_links::{acting_user, matches_filter, sender_of, user_label};
+use super::workspace_links::{acting_user, matches_filter, private_owner, sender_of, user_label};
 use crate::db::{self, Action};
 
 /// The reads and searches that one session can make in one window.
@@ -242,6 +242,11 @@ pub(crate) async fn read_linked_thread(
         .get_session(&thread_id.to_string())
         .await?
         .ok_or_else(|| ApiErr::not_found("thread"))?;
+    // A private thread is "not found" for every session but a private session of the same
+    // owner (design v10 section 2.2). The check comes first, so a caller learns nothing.
+    if !target.open_to_session(&sender) {
+        return Err(ApiErr::not_found("thread"));
+    }
     let own = st
         .db
         .get_workspace(&sender.workspace_id)
@@ -356,14 +361,20 @@ fn file_of(row: &db::Session) -> Option<SearchFile> {
 /// sessions can exist.
 async fn workspace_files(
     st: &AppState,
+    sender: &db::Session,
     workspace: &db::Workspace,
     skip: Option<&str>,
 ) -> ApiResult<(Vec<SearchFile>, bool)> {
     let limit = (MAX_FILES * 4) as i64;
-    let rows = st.db.list_linked_sessions(&workspace.id, limit).await?;
+    let rows = st
+        .db
+        .list_linked_sessions(&workspace.id, limit, private_owner(sender))
+        .await?;
     let mut files: Vec<SearchFile> = rows
         .iter()
         .filter(|r| Some(r.session.id.as_str()) != skip)
+        // A private session is searched only from a private session of the same owner.
+        .filter(|r| r.session.open_to_session(sender))
         .filter_map(|r| file_of(&r.session))
         .collect();
     let cut = files.len() > MAX_FILES || rows.len() as i64 >= limit;
@@ -395,6 +406,11 @@ async fn named_thread(
         .get_session(&id)
         .await?
         .ok_or_else(|| ApiErr::not_found("thread"))?;
+    // Search by thread and the file reads of a thread both come here. A private thread is
+    // "not found" like a thread that does not exist (design v10 section 2.2).
+    if !row.open_to_session(sender) {
+        return Err(ApiErr::not_found("thread"));
+    }
     if row.workspace_id == own.id {
         // The own workspace: any session, archived too (WI-151). The caller checks `View`.
         return Ok((row, own.clone()));
@@ -638,7 +654,7 @@ pub(crate) async fn search_threads(
             }
             // The asking session is not in its own search: the model has its context.
             let skip = scope.own.then_some(sender.id.as_str());
-            let (files, cut) = workspace_files(st, &scope.workspace, skip).await?;
+            let (files, cut) = workspace_files(st, &sender, &scope.workspace, skip).await?;
             scope.files = files;
             scope.cut = cut;
         }

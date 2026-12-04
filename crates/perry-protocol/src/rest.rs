@@ -28,6 +28,21 @@ pub struct List<T> {
     pub items: Vec<T>,
 }
 
+/// Response of `GET /workspaces/{ws}/sessions`. The form is the one of [`List`] with one more
+/// field (design v10 section 2.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionList {
+    pub items: Vec<crate::Session>,
+    /// Only for an instance admin: the number of private sessions of other users that match the
+    /// query and are not in `items`. 0 for all other users.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub hidden_private: u64,
+}
+
+fn is_zero_count(n: &u64) -> bool {
+    *n == 0
+}
+
 // ---- self-update (WI-114) ----
 
 /// One update of the Perry stack (design v8 section 7). `state` is `pulling`, `started`, `done`,
@@ -626,6 +641,10 @@ pub struct CreateScheduleRequest {
     pub catch_up: CatchUpPolicy,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Make a private schedule (design v10 section 2.2). Its runs are private sessions of the
+    /// owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// Body of `PATCH /schedules/{id}`.

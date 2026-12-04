@@ -19,8 +19,8 @@ impl Db {
         Ok(sqlx::query_as(
             "INSERT INTO schedules (id, workspace_id, project_id, name, cron, timezone, prompt,
                                     model, worktree_mode, branch, overlap, catch_up, enabled,
-                                    next_run_at, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                                    next_run_at, created_by, created_at, private)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&new.workspace_id)
@@ -38,6 +38,7 @@ impl Db {
         .bind(&new.next_run_at)
         .bind(&new.created_by)
         .bind(now())
+        .bind(new.private)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -84,6 +85,11 @@ impl Db {
         if let Some(v) = &filter.due_before {
             q.push(" AND next_run_at IS NOT NULL AND next_run_at <= ")
                 .push_bind(v.clone());
+        }
+        if let Some(viewer) = &filter.viewer {
+            q.push(" AND (private = 0 OR created_by = ")
+                .push_bind(viewer.clone());
+            q.push(")");
         }
         q.push(" ORDER BY next_run_at IS NULL, next_run_at, id");
         Ok(q.build_query_as().fetch_all(&self.pool).await?)

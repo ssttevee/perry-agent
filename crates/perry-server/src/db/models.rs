@@ -244,6 +244,9 @@ pub struct Session {
     pub imported_from: Option<String>,
     /// For an imported session: the JSON text of the `source` of the bundle (migration 0129).
     pub imported_source: Option<String>,
+    /// A private session is visible only to its owner, `created_by` (migration 0156, design
+    /// v10 section 2).
+    pub private: bool,
 }
 
 impl Session {
@@ -251,6 +254,21 @@ impl Session {
     /// has no `delegate` tool (depth 1).
     pub fn is_child(&self) -> bool {
         self.parent_session_id.is_some()
+    }
+
+    /// The one visibility rule of a session (design v10 section 2.2). A shared session is
+    /// visible to everybody who can see its workspace. A private session is visible only to its
+    /// owner. An instance admin is not the owner, so the admin does not see it.
+    pub fn visible_to(&self, user_id: &str) -> bool {
+        !self.private || self.created_by == user_id
+    }
+
+    /// The rule for an agent that acts from `source` on this session (read, search, message,
+    /// link). A shared session is open to every source. A private session is open only to a
+    /// private source with the same owner. A shared source must never get the content of a
+    /// private session, because other users prompt it.
+    pub fn open_to_session(&self, source: &Session) -> bool {
+        !self.private || (source.private && source.created_by == self.created_by)
     }
 }
 
@@ -303,6 +321,8 @@ pub struct NewSession {
     pub created_by: String,
     /// The idempotency key of the create call (unique for each user).
     pub client_request_id: Option<String>,
+    /// Make a private session (visible only to `created_by`).
+    pub private: bool,
 }
 
 /// What an imported session has beside the fields of [`NewSession`] (WI-129).
@@ -372,6 +392,10 @@ pub struct SessionFilter {
     pub archived: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Only the sessions that this user can see: the shared sessions and the private sessions
+    /// of the user (design v10 section 2.2). `None` lists all sessions. Only code that acts for
+    /// the server itself (recovery, cleanup) leaves it empty. A list for a user sets it.
+    pub viewer: Option<String>,
 }
 
 /// Which delegate sessions a session list has.
@@ -449,6 +473,8 @@ pub struct Schedule {
     pub queued_at: Option<String>,
     /// Counts the edits through the API (migration 0009). Sent to clients as `revision`.
     pub edit_revision: i64,
+    /// A private schedule makes private sessions of its owner (migration 0156).
+    pub private: bool,
 }
 
 /// The data for [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan).
@@ -492,6 +518,7 @@ pub struct NewSchedule {
     pub enabled: bool,
     pub next_run_at: Option<String>,
     pub created_by: String,
+    pub private: bool,
 }
 
 /// Changes to a schedule.
@@ -521,6 +548,10 @@ pub struct ScheduleFilter {
     pub enabled: Option<bool>,
     /// Only schedules with `next_run_at` at or before this time.
     pub due_before: Option<String>,
+    /// Only the schedules that this user can see: the shared schedules and the private
+    /// schedules of the user (design v10 section 2.2). `None` lists all schedules (the
+    /// scheduler itself).
+    pub viewer: Option<String>,
 }
 
 /// One run of a schedule.

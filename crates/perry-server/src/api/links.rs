@@ -52,6 +52,7 @@ pub(crate) async fn check_links(
     user: &crate::identity::AuthenticatedUser,
     workspace_id: &str,
     own_id: Option<&str>,
+    source_private: bool,
     ids: &[SessionId],
     behavior: p::PromptBehavior,
 ) -> ApiResult<Vec<db::Session>> {
@@ -79,7 +80,17 @@ pub(crate) async fn check_links(
             return Err(ApiErr::bad_request("a thread cannot link itself"));
         }
         // The user must be able to view the target (the check also finds a missing thread).
+        // A private target is "not found" for everybody but its owner (`session_access`).
         let (target, target_ws) = st.session_access(user, &id, Action::View, false).await?;
+        // The owner of a private target can link it only from a private session. Other users
+        // prompt a shared session, so they would get the content of the private thread.
+        if target.private && !source_private {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                "private_link",
+                "a shared session cannot link a private session",
+            ));
+        }
         if target.workspace_id != workspace_id {
             // A target in another workspace needs a link between the two workspaces, and
             // neither workspace may be archived (design-v9 section 10.1).
@@ -248,6 +259,10 @@ pub(crate) async fn links_view(
         let Some(target) = st.db.get_session(&link.target_session_id).await? else {
             continue;
         };
+        // A session that became shared keeps its old links. It must not show a private target.
+        if !target.open_to_session(session) {
+            continue;
+        }
         let (workspace_id, workspace_name) =
             workspace_of(st, &session.workspace_id, &target).await?;
         out.push(p::SessionLink {
@@ -324,7 +339,10 @@ pub(crate) async fn readable_threads(
     let mut seen: HashSet<String> = HashSet::from([session.id.clone()]);
     let mut out: Vec<ThreadInfo> = Vec::new();
     let mut add = |out: &mut Vec<ThreadInfo>, row: &db::Session, relation: &str| {
-        if row.workspace_id == session.workspace_id && seen.insert(row.id.clone()) {
+        if row.workspace_id == session.workspace_id
+            && row.open_to_session(session)
+            && seen.insert(row.id.clone())
+        {
             out.push(info(row, relation));
         }
     };
