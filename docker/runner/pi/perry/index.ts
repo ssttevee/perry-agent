@@ -7,6 +7,8 @@
 // - `threads.ts`: the `read_thread` tool, for all sessions (design-v5 section 7.2).
 // - `runners.ts`: the `list_runners` and `run_on` tools, for all sessions (design-v6 section 5).
 // - `update.ts`: the `perry_update` tool, for the sessions of an instance admin (design-v8 section 7).
+// - `workspaces.ts`: the `list_linked_sessions` and `message_session` tools and the delivery of
+//   messages from linked workspaces, for all sessions (design-v9, WI-143).
 // - `discovery.ts`: the model discovery of custom providers, for all sessions (WI-141).
 //
 // The code uses only syntax that Node can run without a build step, so the tests can load it
@@ -19,6 +21,7 @@ import { registerRunners } from "./runners.ts";
 import { registerSideChat } from "./side-chat.ts";
 import { registerThreads } from "./threads.ts";
 import { registerUpdate } from "./update.ts";
+import { registerWorkspaces } from "./workspaces.ts";
 
 export * from "./delegate.ts";
 
@@ -31,5 +34,6 @@ export default async function (pi: any) {
   registerThreads(pi);
   registerRunners(pi);
   registerUpdate(pi);
+  registerWorkspaces(pi);
   await registerDiscovery(pi);
 }
