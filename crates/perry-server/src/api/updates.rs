@@ -63,6 +63,8 @@ pub async fn start(
             st.db
                 .get_session(id)
                 .await?
+                // A private session of another user does not exist for the admin.
+                .filter(|row| row.visible_to(&user.user_id))
                 .ok_or_else(|| ApiErr::not_found("session"))?;
             Some(id.clone())
         }
