@@ -1,6 +1,6 @@
 # WI-160: The perry_config tool
 
-- Status: review
+- Status: done
 - Wave: 53
 - Depends on: 158
 - Path: `crates/perry-server` (the config actions in the agent action module), `docker/runner/pi/perry/` (a new part of the extension and its node test)
@@ -40,6 +40,11 @@ In `docs/design-v10.md` section 7.4.
 
 - Plan (read only): rights table, the plan for each action, the risk list. Used.
 - Review (read only, focus on secret leaks and target checks). Six findings. Fixed (1 to 3): `files.read` of `models.json` and `settings.json` showed stored keys; a URL with credentials in a provider entry; invalid JSON that skipped the redaction of a dialog. Open (4 to 6): see Follow-ups. No finding in the extension (wait, abort, field list), in the use of stored keys by `discover`, in the rights, or in the scope checks. This is why the status is `review`.
+
+### Orchestrator
+
+- Accepted as done. The open review points (writes that are not atomic with the target check, two-step provider writes, the file delete lock, the project and link window) are races with other writers at the same time. They stay as follow-ups (`docs/design-v10.md` section 7.4).
+- Gap: the discovery providers of WI-141 (`perry-providers.json`) are not an area of the tool. These are the providers that the user uses most. Follow-up item.
 
 ## Follow-ups
 
