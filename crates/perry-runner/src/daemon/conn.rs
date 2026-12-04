@@ -458,6 +458,29 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::SetSshKeys {
+                id,
+                keys,
+                unlock_ttl_secs,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let ttl = std::time::Duration::from_secs(unlock_ttl_secs);
+                    let result = core.state.ssh.set_workspace_keys(keys, ttl).await;
+                    core.reply(id, ssh_result(id, result)).await;
+                });
+            }
+            ServerToRunner::SetSessionSshKeys {
+                id,
+                session_id,
+                keys,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = core.state.ssh.set_session_keys(session_id, keys).await;
+                    core.reply(id, ssh_result(id, result)).await;
+                });
+            }
             ServerToRunner::SyncConfig {
                 id,
                 layers,
@@ -719,7 +742,16 @@ impl Core {
                         title: title.unwrap_or_default(),
                         created_by,
                         created_at: created_at.unwrap_or_default(),
-                        env: core.state.env_settings.resolve(),
+                        env: {
+                            // The agent of the session (WI-164). It wins over the settings.
+                            let mut env = core.state.env_settings.resolve();
+                            env.extend(
+                                core.state
+                                    .ssh
+                                    .env_for(Some(session_id), crate::ssh::ProcKind::Terminal),
+                            );
+                            env
+                        },
                     };
                     let result = tokio::task::spawn_blocking(move || {
                         terminals.open_with(
@@ -1194,8 +1226,9 @@ impl Core {
             // The environment settings come first, then `env`, then the delegate values: the
             // server cannot set the token. The hook runs at each process start, so a restart
             // gets the new settings.
-            env_hook: Some(
-                self.state.env_settings.hook(
+            env_hook: Some(self.state.ssh.hook(
+                session_id,
+                Some(self.state.env_settings.hook(
                     owned_env,
                     self.state.delegates.prepare_session_of(
                         session_id,
@@ -1211,8 +1244,8 @@ impl Core {
                                 fork_entry_id: side.fork_entry_id.clone(),
                             }),
                     ),
-                ),
-            ),
+                )),
+            )),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)
             .await
@@ -1493,6 +1526,18 @@ fn build_session_env(
             .map(|(k, v)| (k.to_owned(), v)),
     );
     session_env
+}
+
+/// The answer to a request about SSH keys. A runner without `ssh-agent` answers `unavailable`.
+fn ssh_result(
+    id: RequestId,
+    result: Result<(), crate::ssh::SshError>,
+) -> Result<RunnerToServer, OpError> {
+    match result {
+        Ok(()) => Ok(RunnerToServer::Ack { id }),
+        Err(crate::ssh::SshError::Unavailable(m)) => Err(OpError::new("unavailable", m)),
+        Err(crate::ssh::SshError::Failed(m)) => Err(OpError::new("ssh_failed", m)),
+    }
 }
 
 /// True when pi refused a command because it does not know the model ("Model not found").

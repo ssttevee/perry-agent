@@ -30,6 +30,7 @@ pub mod pi;
 pub mod short_pi;
 pub mod side_chat;
 pub mod slash_commands;
+pub mod ssh;
 pub mod snapshot;
 pub mod stats;
 pub mod supervisor;

@@ -80,9 +80,12 @@ pub(super) async fn fork(
             state.discovery.clone(),
             state.config.agent_dir().join("settings.json"),
         )),
-        env_hook: Some(state.env_settings.hook(
-            owned_env,
-            state.delegates.prepare_session_of(session_id, false, None),
+        env_hook: Some(state.ssh.hook(
+            session_id,
+            Some(state.env_settings.hook(
+                owned_env,
+                state.delegates.prepare_session_of(session_id, false, None),
+            )),
         )),
     };
     let sup = &state.supervisor;
