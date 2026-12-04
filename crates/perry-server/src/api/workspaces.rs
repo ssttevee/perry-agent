@@ -33,6 +33,7 @@ pub async fn list(
         let role = st.db.member_role(&user.user_id, &row.id).await?;
         let mut view = mapping::workspace(row, role)?;
         view.runner_image_outdated = st.runner.runner_image_outdated(view.id);
+        view.data_place = st.runner.data_place(view.id);
         items.push(view);
     }
     Ok(Json(List { items }))
@@ -91,6 +92,7 @@ pub async fn get(
     let role = st.db.member_role(&user.user_id, &row.id).await?;
     let mut view = mapping::workspace(&row, role)?;
     view.runner_image_outdated = st.runner.runner_image_outdated(ws);
+    view.data_place = st.runner.data_place(ws);
     Ok(Json(view))
 }
 

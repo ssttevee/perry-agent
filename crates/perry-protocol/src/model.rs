@@ -148,9 +148,24 @@ pub struct Workspace {
     /// server has not checked, or it cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_image_outdated: Option<bool>,
+    /// Where `/ws` of the runner container is: a Docker volume or a folder of the host
+    /// (`[docker] workspace_data_dir`). Missing: the server has not started the container since
+    /// its own start, or it cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_place: Option<DataPlace>,
     /// Continue the turns that a restart stopped (design v8 section 4). The default is on.
     #[serde(default = "default_true")]
     pub auto_continue: bool,
+}
+
+/// The place of the data (`/ws`) of a workspace container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataPlace {
+    /// A Docker volume.
+    Volume,
+    /// A folder of the Docker host.
+    Folder,
 }
 
 fn default_true() -> bool {

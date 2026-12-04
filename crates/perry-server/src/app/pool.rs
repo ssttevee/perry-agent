@@ -1785,6 +1785,10 @@ impl RunnerClient for RunnerPool {
         self.image_drift(workspace)
     }
 
+    fn data_place(&self, workspace: WorkspaceId) -> Option<perry_protocol::DataPlace> {
+        self.host.data_place(&workspace.to_string())
+    }
+
     async fn start_session(
         &self,
         workspace: WorkspaceId,

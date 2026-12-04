@@ -75,6 +75,7 @@ fn test_workspace() -> Workspace {
         archived_at: None,
         my_role: Some(Role::Owner),
         runner_image_outdated: None,
+        data_place: None,
         auto_continue: true,
     }
 }
@@ -3546,4 +3547,21 @@ fn private_sessions_wire() {
         serde_json::from_value(json!({"service": "perry", "version": "0.1.0", "protocol": 6}))
             .unwrap();
     assert!(!old.private_sessions);
+}
+
+#[test]
+fn the_data_place_of_a_workspace_is_optional_on_the_wire() {
+    // An old answer has no field. It reads as unknown.
+    let old: Workspace = serde_json::from_value(test_workspace_json()).unwrap();
+    assert_eq!(old.data_place, None);
+    // An unknown place is not written.
+    let text = serde_json::to_value(test_workspace()).unwrap();
+    assert!(text.get("data_place").is_none());
+    // A folder is written as a word.
+    let mut w = test_workspace();
+    w.data_place = Some(DataPlace::Folder);
+    let v = serde_json::to_value(&w).unwrap();
+    assert_eq!(v["data_place"], "folder");
+    let back: Workspace = serde_json::from_value(v).unwrap();
+    assert_eq!(back.data_place, Some(DataPlace::Folder));
 }
