@@ -711,35 +711,6 @@ impl Render for EnvView {
 }
 
 #[cfg(test)]
-mod merge_tests {
-    use super::*;
-
-    fn row(name: &str, value: &str) -> Item {
-        (name.to_owned(), Some(value.to_owned()), false)
-    }
-
-    #[test]
-    fn the_merge_keeps_edits_of_both_users() {
-        let old = [row("A", "1"), row("B", "2")];
-        let new = [row("A", "1"), row("B", "2"), row("C", "3")];
-        // The user changes A, removes B, and adds D.
-        let draft = [row("A", "x"), row("D", "4")];
-        assert_eq!(
-            merge(&old, &draft, &new),
-            [row("A", "x"), row("C", "3"), row("D", "4")]
-        );
-    }
-
-    #[test]
-    fn the_merge_keeps_rows_with_the_same_name() {
-        let draft = [row("", "1"), row("", "2")];
-        assert_eq!(merge(&[], &draft, &[]), draft);
-        let draft = [row("A", "1"), row("A", "2")];
-        assert_eq!(merge(&[], &draft, &[row("A", "0")]), draft);
-    }
-}
-
-#[cfg(test)]
 impl EnvView {
     /// The own rows of the draft: `(name, value, unset)`.
     pub(crate) fn test_rows(&self, cx: &gpui::App) -> Vec<(String, Option<String>, bool)> {
@@ -859,5 +830,34 @@ impl EnvView {
         cx: &mut Context<Self>,
     ) {
         self.reload(mode, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn row(name: &str, value: &str) -> Item {
+        (name.to_owned(), Some(value.to_owned()), false)
+    }
+
+    #[test]
+    fn the_merge_keeps_edits_of_both_users() {
+        let old = [row("A", "1"), row("B", "2")];
+        let new = [row("A", "1"), row("B", "2"), row("C", "3")];
+        // The user changes A, removes B, and adds D.
+        let draft = [row("A", "x"), row("D", "4")];
+        assert_eq!(
+            merge(&old, &draft, &new),
+            [row("A", "x"), row("C", "3"), row("D", "4")]
+        );
+    }
+
+    #[test]
+    fn the_merge_keeps_rows_with_the_same_name() {
+        let draft = [row("", "1"), row("", "2")];
+        assert_eq!(merge(&[], &draft, &[]), draft);
+        let draft = [row("A", "1"), row("A", "2")];
+        assert_eq!(merge(&[], &draft, &[row("A", "0")]), draft);
     }
 }
