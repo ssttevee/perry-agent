@@ -324,7 +324,12 @@ async fn a_message_with_a_project_starts_a_session() {
     )
     .await;
     assert_eq!(status, 501, "{body}");
-    assert!(body["message"].as_str().unwrap().contains("Update the server"));
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Update the server")
+    );
     let asked = fx.asked.lock().unwrap().clone();
     assert_eq!(
         asked[0],

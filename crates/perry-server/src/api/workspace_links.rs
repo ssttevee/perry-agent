@@ -609,6 +609,13 @@ pub(crate) fn command_text(delivery_id: &str) -> String {
 
 // ---- new sessions (WI-155, design-v9 section 12.2) ----
 
+fn project_not_found(project: &str) -> ApiErr {
+    ApiErr::not_found(&format!(
+        "project \"{}\" in this workspace or in a linked workspace",
+        clean(project)
+    ))
+}
+
 /// Find the project of a start. `project` is an id, or a name or slug. `workspace` limits the
 /// search to one workspace (its id, slug or name). Only the own workspace and the linked
 /// workspaces can be the target. A name that matches more than one project gives a conflict.
@@ -639,17 +646,16 @@ async fn resolve_project(
             )));
         }
     }
-    // An id first.
+    // An id first. A project outside the reachable workspaces gives the same answer as an
+    // unknown id, so a caller cannot test ids of other workspaces.
     if let Some(found) = st.db.get_project(project).await? {
-        if let Some((ws, link)) = reachable.into_iter().find(|(ws, _)| ws.id == found.workspace_id)
+        if let Some((ws, link)) = reachable
+            .into_iter()
+            .find(|(ws, _)| ws.id == found.workspace_id)
         {
             return Ok((found, ws, link));
         }
-        // The project exists, but its workspace is not reachable. Say the same for a workspace
-        // that is not linked and for an id that is wrong.
-        return Err(ApiErr::forbidden(
-            "the project is not in this workspace or in a linked workspace",
-        ));
+        return Err(project_not_found(project));
     }
     let mut matches = Vec::new();
     for (ws, link) in reachable {
@@ -661,7 +667,7 @@ async fn resolve_project(
         }
     }
     match matches.len() {
-        0 => Err(ApiErr::not_found(&format!("project \"{}\"", clean(project)))),
+        0 => Err(project_not_found(project)),
         1 => Ok(matches.remove(0)),
         _ => Err(ApiErr::conflict(format!(
             "more than one project is called \"{}\"; give the project id, or the workspace",
@@ -760,11 +766,7 @@ async fn start_session(
     };
     // The new session, as the app makes it. The title is the one of the asking model, else the
     // normal rules apply (the first prompt gives the title).
-    let title = start
-        .title
-        .as_deref()
-        .map(clean)
-        .filter(|t| !t.is_empty());
+    let title = start.title.as_deref().map(clean).filter(|t| !t.is_empty());
     let created = super::sessions::create_session_core(
         st,
         super::sessions::NewSessionParams {
@@ -787,13 +789,6 @@ async fn start_session(
             return Err(err);
         }
     };
-    if let Err(db_err) = st
-        .db
-        .set_workspace_message_target(&reserved, &session.id)
-        .await
-    {
-        tracing::warn!(%db_err, "cannot set the new session of a workspace start");
-    }
     let content = message_content(
         sender.title.as_deref(),
         &sender.id,
@@ -812,15 +807,43 @@ async fn start_session(
             .unwrap_or_else(|| "Untitled".to_owned()),
         sent_by: Some(serde_json::json!({"id": user.id, "name": user_label(&user)})),
     };
-    let delivered = deliver(
-        st,
-        &session,
-        &from_ws.id,
-        link.as_ref(),
-        &user.id,
-        (content, details),
-        MessageMode::Auto,
-    )
+    let delivered = async {
+        // The record names the new session. A start without a target in the record is not done.
+        st.db
+            .set_workspace_message_target(&reserved, &session.id)
+            .await?;
+        // The creation takes time. Check again that the user can still start here: the project,
+        // the right and (in `deliver`) the link and the workspaces.
+        let current = st
+            .db
+            .get_project(&project.id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("project"))?;
+        if current.archived_at.is_some() {
+            return Err(ApiErr::conflict("the project is archived"));
+        }
+        if !st
+            .db
+            .can(&user.id, Action::UseSessions, Some(&to_ws.id))
+            .await?
+        {
+            return Err(ApiErr::forbidden(format!(
+                "user {} cannot use sessions in workspace {}",
+                user_label(&user),
+                to_ws.name
+            )));
+        }
+        deliver(
+            st,
+            &session,
+            &from_ws.id,
+            link.as_ref(),
+            &user.id,
+            (content, details),
+            MessageMode::Auto,
+        )
+        .await
+    }
     .await;
     let session_id = mapping::id::<SessionId>(&session.id)?;
     match delivered {

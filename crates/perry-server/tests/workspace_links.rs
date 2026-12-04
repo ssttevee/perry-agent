@@ -1105,7 +1105,10 @@ async fn a_start_in_a_linked_workspace_makes_a_session_with_a_worktree_and_the_s
     let expected = format!(
         "Message from session \"Work\" ({sender}) in workspace \"Perry\", sent for owner:\n\nPlease fix the button.\n\nTo answer, call message_session with session=\"{sender}\"."
     );
-    assert_eq!(prompts[0]["perry_workspace_message"]["content"], json!(expected));
+    assert_eq!(
+        prompts[0]["perry_workspace_message"]["content"],
+        json!(expected)
+    );
     assert_eq!(
         prompts[0]["perry_workspace_message"]["details"]["from_session_id"],
         json!(sender)
@@ -1128,7 +1131,10 @@ async fn a_start_in_a_linked_workspace_makes_a_session_with_a_worktree_and_the_s
 }
 
 async fn sqlx_target(h: &H, sender: &str) -> String {
-    h.db.workspace_message_targets(sender).await.unwrap().remove(0)
+    h.db.workspace_message_targets(sender)
+        .await
+        .unwrap()
+        .remove(0)
 }
 
 #[tokio::test]
@@ -1178,23 +1184,41 @@ async fn a_project_is_found_by_id_name_slug_and_a_workspace_name_resolves_an_amb
             h.start(&h.a, &sender, "Project", Some(workspace), None, "hi")
                 .await,
         );
-        assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+        assert_eq!(
+            h.db.get_session(&new).await.unwrap().unwrap().workspace_id,
+            h.b
+        );
     }
     // By slug of the project, and by id.
-    let (_, new) = started(h.start(&h.a, &sender, "p", Some("fabrum"), None, "hi").await);
-    assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+    let (_, new) = started(
+        h.start(&h.a, &sender, "p", Some("fabrum"), None, "hi")
+            .await,
+    );
+    assert_eq!(
+        h.db.get_session(&new).await.unwrap().unwrap().workspace_id,
+        h.b
+    );
     let (_, new) = started(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
-    assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+    assert_eq!(
+        h.db.get_session(&new).await.unwrap().unwrap().workspace_id,
+        h.b
+    );
     // An id with a workspace filter that does not match is refused.
     let (code, _) = error_of(
         h.start(&h.a, &sender, &h.project_b, Some("perry"), None, "hi")
             .await,
     );
-    assert_eq!(code, "forbidden");
-    // Unknown names.
-    let (code, _) = error_of(h.start(&h.a, &sender, "nope", Some("fabrum"), None, "hi").await);
     assert_eq!(code, "not_found");
-    let (code, _) = error_of(h.start(&h.a, &sender, "Project", Some("nowhere"), None, "hi").await);
+    // Unknown names.
+    let (code, _) = error_of(
+        h.start(&h.a, &sender, "nope", Some("fabrum"), None, "hi")
+            .await,
+    );
+    assert_eq!(code, "not_found");
+    let (code, _) = error_of(
+        h.start(&h.a, &sender, "Project", Some("nowhere"), None, "hi")
+            .await,
+    );
     assert_eq!(code, "not_found");
 }
 
@@ -1202,10 +1226,28 @@ async fn a_project_is_found_by_id_name_slug_and_a_workspace_name_resolves_an_amb
 async fn a_start_without_a_link_is_refused_and_makes_nothing() {
     let h = H::new().await;
     let sender = h.session(&h.owner, &h.project_a).await;
-    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
-    assert_eq!(code, "forbidden");
+    let (code, message) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "not_found");
+    // An unknown id gives the same answer, so a caller cannot test ids.
+    let (code2, message2) = error_of(
+        h.start(
+            &h.a,
+            &sender,
+            "01900000-0000-7000-8000-0000000000aa",
+            None,
+            None,
+            "hi",
+        )
+        .await,
+    );
+    assert_eq!(code2, code);
+    assert!(message2.starts_with("project \""), "{message2}");
+    assert!(message.starts_with("project \""), "{message}");
     // A name in a workspace that is not linked is not found.
-    let (code, _) = error_of(h.start(&h.a, &sender, "Project", Some("fabrum"), None, "hi").await);
+    let (code, _) = error_of(
+        h.start(&h.a, &sender, "Project", Some("fabrum"), None, "hi")
+            .await,
+    );
     assert_eq!(code, "not_found");
     assert_eq!(h.session_count(&h.b).await, 0);
     assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
@@ -1293,14 +1335,18 @@ async fn a_failed_creation_is_not_counted_and_a_failed_first_prompt_keeps_the_se
     h.link().await;
     let sender = h.session(&h.owner, &h.project_a).await;
     h.runner
-        .fail_next_git(perry_server::api::runner::RunnerError::Unavailable("down".into()));
+        .fail_next_git(perry_server::api::runner::RunnerError::Unavailable(
+            "down".into(),
+        ));
     let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
     assert_ne!(code, "");
     assert_eq!(h.session_count(&h.b).await, 0);
     assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
     // The first prompt fails: the session stays, the record stays, and the error names the id.
     h.runner
-        .fail_next_rpc(perry_server::api::runner::RunnerError::Unavailable("down".into()));
+        .fail_next_rpc(perry_server::api::runner::RunnerError::Unavailable(
+            "down".into(),
+        ));
     let (_, message) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
     assert!(message.contains("first prompt failed"), "{message}");
     assert_eq!(h.session_count(&h.b).await, 1);

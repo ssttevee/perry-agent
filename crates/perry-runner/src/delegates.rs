@@ -846,8 +846,7 @@ impl Delegates {
                 "give a session, or a project to start a new session".into(),
             ));
         }
-        if !starts && (body.project.is_some() || body.workspace.is_some() || body.title.is_some())
-        {
+        if !starts && (body.project.is_some() || body.workspace.is_some() || body.title.is_some()) {
             return Err(HttpError(
                 StatusCode::BAD_REQUEST,
                 "bad_request",

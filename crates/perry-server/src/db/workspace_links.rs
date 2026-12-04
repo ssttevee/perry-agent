@@ -200,8 +200,14 @@ impl Db {
         to_session_id: &str,
         sent_by: &str,
     ) -> Result<MessageReservation> {
-        self.reserve_workspace_entry(Some(link_id), from_session_id, to_session_id, sent_by, false)
-            .await
+        self.reserve_workspace_entry(
+            Some(link_id),
+            from_session_id,
+            to_session_id,
+            sent_by,
+            false,
+        )
+        .await
     }
 
     /// Like [`Db::reserve_workspace_message`], for a start of a new session (WI-155). It also
