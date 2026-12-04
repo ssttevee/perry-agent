@@ -23,6 +23,9 @@ pub enum Action {
     ManageSecrets,
     /// Change the environment settings of the workspace (WI-149).
     ManageEnv,
+    /// Read and change the dotfiles of the workspace (WI-166). A dotfile can hold a token and
+    /// can change what every command does, so only owners (and admins) can use it.
+    ManageDotfiles,
     /// Delete or archive the workspace.
     DeleteWorkspace,
     /// Edit the global config layer. Instance admin only. Needs no workspace.
@@ -52,6 +55,7 @@ pub fn role_allows(role: Role, action: Action) -> bool {
         Action::ManageMembers
         | Action::ManageSecrets
         | Action::ManageEnv
+        | Action::ManageDotfiles
         | Action::DeleteWorkspace => role == Role::Owner,
         Action::EditGlobalConfig | Action::CreateWorkspaceForOthers => false,
     }
