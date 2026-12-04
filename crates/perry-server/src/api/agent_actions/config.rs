@@ -1,34 +1,2040 @@
-//! The `perry_config` tool (WI-160). The core of WI-158 has no action of this tool yet: every call is
-//! refused with `unsupported` before a confirmation or a record.
+//! The `perry_config` tool (WI-160, design-v10 sections 4.1, 6 and 7.4).
 //!
-//! The work item WI-160 replaces the body of this file. It does not change `mod.rs`. The levels of
-//! its actions are in `levels.rs`. See `docs/design-v10.md` section 7.1.
+//! The key of an action is `<scope>.<area>.<action>`. The scope is `workspace` or `instance`.
+//! The areas are `files`, `pi_settings`, `providers`, `env`, `secrets`, `projects` and `links`.
+//! The instance scope has no projects and no links.
+//!
+//! Each action calls the handler of the REST route with the user of the call. So the checks of
+//! the route apply (the right, the archive check, the validation of the input, the push to the
+//! runners). This file does not copy the code of a route. It adds only two things:
+//!
+//! - `plan` reads the target and keeps its version in `Plan.data`. It builds the text of the
+//!   dialog. A file change shows the path and a short diff.
+//! - `execute` reads the target again. If the version is not the one of `plan`, it fails with a
+//!   conflict, so the action does what the user saw.
+//!
+//! A secret value is only in `args`. It is not in `Plan`, in a dialog, in a record, in an error
+//! or in a log. A parse error of the arguments has a fixed text, because the text of a serde
+//! error can have the value.
+
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use serde_json::Value;
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use perry_protocol::env_settings::WorkspaceEnvVar;
+use perry_protocol::env_settings::{self as env, EnvVar, PutGlobalEnv, PutWorkspaceEnv};
+use perry_protocol::rest::{
+    BranchesQuery, CreateProjectRequest, ProviderModelsRequest, PutConfigFileRequest,
+    PutSecretRequest, UpdateProjectRequest,
+};
+use perry_protocol::workspace_links::CreateWorkspaceLinkRequest;
+use perry_protocol::{ProjectId, WorkspaceId};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
 use super::{ActionCtx, AgentTool, Plan};
 use crate::api::error::{ApiErr, ApiResult};
+use crate::api::extract::{Auth, Body, Path, Query};
+use crate::api::{
+    AppState, config as rest_config, env_settings, mapping, pi_settings, projects, secrets,
+    validate_ref, validate_slug, workspace_links,
+};
+use crate::db::{self, Action, ConfigScope, EnvRow, SecretScope};
+use crate::layers::{self, rules};
+
+#[cfg(test)]
+mod tests;
 
 pub(super) struct Tool;
 
+// ---- limits of the dialog ----
+
+/// The most lines of a diff in a dialog.
+const DIFF_MAX_LINES: usize = 40;
+/// The most bytes of a diff in a dialog.
+const DIFF_MAX_BYTES: usize = 3000;
+/// The lines of context around a change.
+const DIFF_CONTEXT: usize = 2;
+/// The most characters of a line in a diff.
+const DIFF_LINE_CHARS: usize = 160;
+
+// ---- the key of an action ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Workspace,
+    Instance,
+}
+
+impl Scope {
+    fn label(self) -> &'static str {
+        match self {
+            Scope::Workspace => "workspace",
+            Scope::Instance => "instance",
+        }
+    }
+}
+
+struct Key<'a> {
+    scope: Scope,
+    area: &'a str,
+    action: &'a str,
+}
+
+fn parse_key(action: &str) -> ApiResult<Key<'_>> {
+    let mut parts = action.splitn(3, '.');
+    let (Some(scope), Some(area), Some(action_name)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(ApiErr::bad_request("the action must be scope.area.action"));
+    };
+    let scope = match scope {
+        "workspace" => Scope::Workspace,
+        "instance" => Scope::Instance,
+        _ => {
+            return Err(ApiErr::bad_request(
+                "the scope must be workspace or instance",
+            ));
+        }
+    };
+    Ok(Key {
+        scope,
+        area,
+        action: action_name,
+    })
+}
+
+// ---- the arguments ----
+
+/// Parse the arguments. The error text is fixed: a serde error can show a value, and the value
+/// can be a secret.
+fn parse<T: DeserializeOwned>(args: &Value, expected: &str) -> ApiResult<T> {
+    serde_json::from_value(args.clone()).map_err(|_| {
+        ApiErr::bad_request(format!("the arguments are not valid. Expected: {expected}"))
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathArg {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WriteFile {
+    path: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyArg {
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetSetting {
+    key: String,
+    value: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdArg {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetProvider {
+    id: String,
+    provider: Value,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discover {
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvSet {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameArg {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretSet {
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectAdd {
+    slug: String,
+    name: String,
+    git_url: String,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectUpdate {
+    project: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    default_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectRef {
+    project: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Branches {
+    project: String,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkCreate {
+    workspace: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkRemove {
+    link: String,
+}
+
+// ---- helpers ----
+
+fn st(ctx: &ActionCtx<'_>) -> State<AppState> {
+    State(ctx.st.clone())
+}
+
+fn auth(ctx: &ActionCtx<'_>) -> Auth {
+    Auth(ctx.user.clone())
+}
+
+fn wsid(ctx: &ActionCtx<'_>) -> ApiResult<WorkspaceId> {
+    mapping::id(&ctx.workspace.id)
+}
+
+fn val<T: serde::Serialize>(value: &T) -> ApiResult<Value> {
+    serde_json::to_value(value).map_err(ApiErr::internal)
+}
+
+fn sync_of(headers: &HeaderMap) -> &str {
+    headers
+        .get(rest_config::SYNC_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("ok")
+}
+
+/// The error for a target that is not the one of the plan.
+fn changed() -> ApiErr {
+    ApiErr::conflict("the target changed after the plan. Read it again and call the action again.")
+}
+
+/// A failed condition of a write is a conflict, as `execute` must report it.
+fn target_changed(err: ApiErr) -> ApiErr {
+    if err.status == StatusCode::PRECONDITION_FAILED
+        || err.code == "precondition_failed"
+        || err.code == env::ENV_ERROR_REVISION
+    {
+        changed()
+    } else {
+        err
+    }
+}
+
+/// A plan for an action that has no dialog (a read, or a free change).
+fn plain(target: impl Into<String>) -> Plan {
+    Plan {
+        target: target.into(),
+        ..Plan::default()
+    }
+}
+
+/// A plan with a dialog.
+fn dialog(
+    target: impl Into<String>,
+    title: impl Into<String>,
+    message: String,
+    data: Value,
+) -> Plan {
+    Plan {
+        target: target.into(),
+        title: title.into(),
+        message,
+        data,
+    }
+}
+
+/// One layer of the config files: the instance (global) layer, or the layer of the workspace.
+struct Layer {
+    scope: ConfigScope,
+    ws: Option<String>,
+}
+
+impl Layer {
+    fn of(ctx: &ActionCtx<'_>, scope: Scope) -> Self {
+        match scope {
+            Scope::Workspace => Layer {
+                scope: ConfigScope::Workspace,
+                ws: Some(ctx.workspace.id.clone()),
+            },
+            Scope::Instance => Layer {
+                scope: ConfigScope::Global,
+                ws: None,
+            },
+        }
+    }
+
+    fn ws_ref(&self) -> Option<&str> {
+        self.ws.as_deref()
+    }
+}
+
+fn label(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Workspace => "Workspace",
+        Scope::Instance => "Instance",
+    }
+}
+
+// ---- the short diff ----
+
+/// Cut a string to `max` characters. The cut is on a character border.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+/// A short diff of two texts: the lines that differ and some context. The diff is bounded in
+/// lines and in bytes. It says when it is cut.
+pub(super) fn short_diff(old: &str, new: &str) -> String {
+    if old == new {
+        return "(no change)".to_owned();
+    }
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let mut prefix = 0;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < a.len() - prefix
+        && suffix < b.len() - prefix
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let context_start = prefix.saturating_sub(DIFF_CONTEXT);
+    if context_start > 0 {
+        lines.push(format!("@@ line {} @@", context_start + 1));
+    }
+    for line in &a[context_start..prefix] {
+        lines.push(format!("  {}", cut(line, DIFF_LINE_CHARS)));
+    }
+    for line in &a[prefix..a.len() - suffix] {
+        lines.push(format!("- {}", cut(line, DIFF_LINE_CHARS)));
+    }
+    for line in &b[prefix..b.len() - suffix] {
+        lines.push(format!("+ {}", cut(line, DIFF_LINE_CHARS)));
+    }
+    let tail_end = (a.len() - suffix + DIFF_CONTEXT).min(a.len());
+    for line in &a[a.len() - suffix..tail_end] {
+        lines.push(format!("  {}", cut(line, DIFF_LINE_CHARS)));
+    }
+    if lines.is_empty() {
+        // Only the final line break changed.
+        return "(only the end of the file changed)".to_owned();
+    }
+    let total = lines.len();
+    let mut out = String::new();
+    let mut shown = 0;
+    for line in &lines {
+        if shown >= DIFF_MAX_LINES || out.len() + line.len() + 1 > DIFF_MAX_BYTES {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        shown += 1;
+    }
+    if shown < total {
+        out.push_str(&format!("... ({} more lines not shown)\n", total - shown));
+    }
+    out.trim_end().to_owned()
+}
+
+/// Hide the keys in the entries of `models.json`: an `apiKey` that is not the placeholder
+/// `none`, and the values of the headers that can hold a key.
+fn redact_models(value: &mut Value) {
+    let Some(providers) = value.get_mut("providers").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for entry in providers.values_mut() {
+        let Some(entry) = entry.as_object_mut() else {
+            continue;
+        };
+        if let Some(key) = entry.get_mut("apiKey")
+            && key != "none"
+        {
+            *key = Value::String(pi_settings::REDACTED.to_owned());
+        }
+        if let Some(headers) = entry.get_mut("headers").and_then(Value::as_object_mut) {
+            for (name, v) in headers.iter_mut() {
+                if header_can_hold_key(name) {
+                    *v = Value::String(pi_settings::REDACTED.to_owned());
+                }
+            }
+        }
+    }
+    for entry in providers.values_mut() {
+        redact_credential_urls(entry);
+    }
+}
+
+/// A URL with a user name, a password, or a query name that can hold a key.
+fn url_has_credentials(text: &str) -> bool {
+    let Ok(url) = url::Url::parse(text.trim()) else {
+        return false;
+    };
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .query_pairs()
+            .any(|(name, _)| header_can_hold_key(&name))
+}
+
+/// Whether a string anywhere in the value is a URL with credentials.
+fn has_credential_url(value: &Value) -> bool {
+    match value {
+        Value::String(text) => url_has_credentials(text),
+        Value::Array(items) => items.iter().any(has_credential_url),
+        Value::Object(map) => map.values().any(has_credential_url),
+        _ => false,
+    }
+}
+
+/// Replace each URL with credentials by the redaction text.
+fn redact_credential_urls(value: &mut Value) {
+    match value {
+        Value::String(text) if url_has_credentials(text) => {
+            *value = Value::String(pi_settings::REDACTED.to_owned());
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_credential_urls),
+        Value::Object(map) => map.values_mut().for_each(redact_credential_urls),
+        _ => {}
+    }
+}
+
+/// The files whose content can hold a key. A read and a dialog hide it.
+fn is_key_file(path: &str) -> bool {
+    matches!(path, "settings.json" | "models.json")
+}
+
+/// The content of a key file without its keys, or `None` for text that is not JSON. The
+/// second value tells if something was hidden.
+fn redacted_content(path: &str, text: &str) -> Option<(String, bool)> {
+    let mut value = serde_json::from_str::<Value>(text).ok()?;
+    let before = value.clone();
+    match path {
+        "settings.json" => value = pi_settings::redact(&value),
+        "models.json" => redact_models(&mut value),
+        _ => return Some((text.to_owned(), false)),
+    }
+    if value == before {
+        return Some((text.to_owned(), false));
+    }
+    let mut out = serde_json::to_string_pretty(&value).ok()?;
+    out.push('\n');
+    Some((out, true))
+}
+
+fn header_can_hold_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "authorization",
+        "key",
+        "token",
+        "secret",
+        "password",
+        "cookie",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+/// The text of a file for the dialog. A key that Perry knows how to find is hidden: the
+/// sensitive names of `settings.json` and the keys of `models.json`. Other files show as they
+/// are, because the user must see what an agent writes.
+fn shown(path: &str, text: &str) -> String {
+    if !is_key_file(path) {
+        return text.to_owned();
+    }
+    match redacted_content(path, text) {
+        Some((out, _)) => out,
+        // The text is not JSON, so Perry cannot find the keys in it. It is not shown.
+        None => "(the content is not shown: it is not valid JSON)\n".to_owned(),
+    }
+}
+
+/// The dialog of a file change.
+fn file_dialog(
+    scope: Scope,
+    path: &str,
+    title: String,
+    old: Option<&db::ConfigFile>,
+    new: Option<&str>,
+    note: &str,
+    data: Value,
+) -> Plan {
+    let old_text = old.map(|f| shown(path, &f.content)).unwrap_or_default();
+    let new_text = new.map(|t| shown(path, t)).unwrap_or_default();
+    let state = match (old.is_some(), new.is_some()) {
+        (false, true) => "new file",
+        (true, true) => "change",
+        (true, false) => "delete",
+        (false, false) => "no file",
+    };
+    let mut message = format!(
+        "{} file: {path} ({state})\n\n{}",
+        label(scope),
+        short_diff(&old_text, &new_text)
+    );
+    if !note.is_empty() {
+        message.push_str("\n\n");
+        message.push_str(note);
+    }
+    dialog(format!("{}:{path}", scope.label()), title, message, data)
+}
+
+fn file_data(old: Option<&db::ConfigFile>) -> Value {
+    json!({"revision": old.map(|f| f.revision)})
+}
+
+// ---- files ----
+
+async fn get_row(
+    ctx: &ActionCtx<'_>,
+    layer: &Layer,
+    path: &str,
+) -> ApiResult<Option<db::ConfigFile>> {
+    Ok(ctx
+        .st
+        .db
+        .get_config_file(layer.scope, layer.ws_ref(), path)
+        .await?)
+}
+
+fn check_path(path: &str) -> ApiResult<()> {
+    rules::check_layer_path(path).map_err(ApiErr::bad_request)
+}
+
+async fn rest_list_files(ctx: &ActionCtx<'_>, scope: Scope) -> ApiResult<Value> {
+    let Json(list) = match scope {
+        Scope::Workspace => {
+            rest_config::list_workspace(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?
+        }
+        Scope::Instance => rest_config::list_global(st(ctx), auth(ctx)).await?,
+    };
+    let files: Vec<Value> = list
+        .items
+        .iter()
+        .map(|f| {
+            json!({"path": f.path, "revision": f.revision, "updated_at": f.updated_at,
+                "bytes": f.content.len()})
+        })
+        .collect();
+    Ok(json!({"files": files}))
+}
+
+async fn rest_read_file(ctx: &ActionCtx<'_>, scope: Scope, path: &str) -> ApiResult<Value> {
+    let Json(file) = match scope {
+        Scope::Workspace => {
+            rest_config::get_workspace(st(ctx), auth(ctx), Path((wsid(ctx)?, path.to_owned())))
+                .await?
+        }
+        Scope::Instance => {
+            rest_config::get_global(st(ctx), auth(ctx), Path(path.to_owned())).await?
+        }
+    };
+    if is_key_file(&file.path) {
+        let Some((content, hidden)) = redacted_content(&file.path, &file.content) else {
+            return Err(ApiErr::bad_request(
+                "this file is not valid JSON, so Perry cannot hide the keys in it. \
+                 It is not shown. Write a valid file with files.write",
+            ));
+        };
+        let mut out = json!({"path": file.path, "content": content, "revision": file.revision,
+            "updated_at": file.updated_at});
+        if hidden {
+            out["redacted"] = json!(true);
+            out["note"] = json!(
+                "Keys are hidden as <redacted>. Do not write this content back. \
+                 Use pi_settings.set or providers.set to change one value"
+            );
+        }
+        return Ok(out);
+    }
+    Ok(
+        json!({"path": file.path, "content": file.content, "revision": file.revision,
+        "updated_at": file.updated_at}),
+    )
+}
+
+/// Write a file with the route. `expected` is the revision of the plan, or `None` for a file
+/// that did not exist. The route checks it in one step with the write.
+async fn rest_put_file(
+    ctx: &ActionCtx<'_>,
+    scope: Scope,
+    path: &str,
+    content: String,
+    expected: Option<i64>,
+) -> ApiResult<Value> {
+    let mut headers = HeaderMap::new();
+    match expected {
+        Some(revision) => {
+            let value = HeaderValue::from_str(&revision.to_string()).map_err(ApiErr::internal)?;
+            headers.insert(header::IF_MATCH, value);
+        }
+        None => {
+            headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        }
+    }
+    let req = PutConfigFileRequest { content };
+    let (out, Json(file)) = match scope {
+        Scope::Workspace => {
+            rest_config::put_workspace(
+                st(ctx),
+                auth(ctx),
+                Path((wsid(ctx)?, path.to_owned())),
+                headers,
+                Body(req),
+            )
+            .await
+        }
+        Scope::Instance => {
+            rest_config::put_global(
+                st(ctx),
+                auth(ctx),
+                Path(path.to_owned()),
+                headers,
+                Body(req),
+            )
+            .await
+        }
+    }
+    .map_err(target_changed)?;
+    Ok(json!({"path": file.path, "revision": file.revision, "sync": sync_of(&out)}))
+}
+
+async fn plan_files(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "read" => {
+            let a: PathArg = parse(args, "path")?;
+            check_path(&a.path)?;
+            Ok(plain(format!("{}:{}", key.scope.label(), a.path)))
+        }
+        "write" => {
+            let a: WriteFile = parse(args, "path, content")?;
+            check_path(&a.path)?;
+            rules::check_layer_content(&a.content).map_err(ApiErr::bad_request)?;
+            if is_key_file(&a.path) && serde_json::from_str::<Value>(&a.content).is_err() {
+                return Err(ApiErr::bad_request(
+                    "this file must be valid JSON, so that the dialog can hide the keys in it",
+                ));
+            }
+            let old = get_row(ctx, &layer, &a.path).await?;
+            Ok(file_dialog(
+                key.scope,
+                &a.path,
+                format!("Write the {} file {}?", key.scope.label(), a.path),
+                old.as_ref(),
+                Some(&a.content),
+                "",
+                file_data(old.as_ref()),
+            ))
+        }
+        "delete" => {
+            let a: PathArg = parse(args, "path")?;
+            check_path(&a.path)?;
+            let old = get_row(ctx, &layer, &a.path)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("config file"))?;
+            Ok(file_dialog(
+                key.scope,
+                &a.path,
+                format!("Delete the {} file {}?", key.scope.label(), a.path),
+                Some(&old),
+                None,
+                "",
+                file_data(Some(&old)),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_files(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => rest_list_files(ctx, key.scope).await,
+        "read" => {
+            let a: PathArg = parse(args, "path")?;
+            rest_read_file(ctx, key.scope, &a.path).await
+        }
+        "write" => {
+            let a: WriteFile = parse(args, "path, content")?;
+            rest_put_file(ctx, key.scope, &a.path, a.content, planned_revision(plan)).await
+        }
+        "delete" => {
+            let a: PathArg = parse(args, "path")?;
+            // The route has no condition. The layer lock keeps out the other writers of this
+            // layer from the check to the delete. The route does not take this lock.
+            let _guard = layers::lock_layer(layer.scope, layer.ws_ref()).await;
+            let now = get_row(ctx, &layer, &a.path)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("config file"))?;
+            if Some(now.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            let (_, out) = match key.scope {
+                Scope::Workspace => {
+                    rest_config::delete_workspace(
+                        st(ctx),
+                        auth(ctx),
+                        Path((wsid(ctx)?, a.path.clone())),
+                    )
+                    .await?
+                }
+                Scope::Instance => {
+                    rest_config::delete_global(st(ctx), auth(ctx), Path(a.path.clone())).await?
+                }
+            };
+            Ok(json!({"deleted": a.path, "sync": sync_of(&out)}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+fn planned_revision(plan: &Plan) -> Option<i64> {
+    plan.data.get("revision").and_then(Value::as_i64)
+}
+
+fn unknown(key: &Key<'_>) -> ApiErr {
+    ApiErr::bad_request(format!(
+        "unknown action {}.{}.{}",
+        key.scope.label(),
+        key.area,
+        key.action
+    ))
+}
+
+// ---- pi settings ----
+
+const SETTINGS_PATH: &str = "settings.json";
+
+fn json_type_matches(expected: &str, value: &Value) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "boolean" => value.is_boolean(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "null" => value.is_null(),
+        _ => true,
+    }
+}
+
+/// Check the key and the value against the schema of pi and the Perry notes.
+async fn check_setting(ctx: &ActionCtx<'_>, a: &SetSetting) -> ApiResult<()> {
+    if pi_settings::is_sensitive_name(&a.key) {
+        return Err(ApiErr::bad_request(
+            "a setting that holds a key is not set here. Use the secrets area",
+        ));
+    }
+    let Json(schema) = pi_settings::schema(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+    let Some(prop) = schema.schema.get("properties").and_then(|p| p.get(&a.key)) else {
+        return Err(ApiErr::bad_request(format!(
+            "`{}` is not a pi setting. Use pi_settings.schema to list the keys",
+            cut(&a.key, 80)
+        )));
+    };
+    if let Some(note) = schema.perry.get(&a.key) {
+        if note.hidden {
+            return Err(ApiErr::bad_request(format!(
+                "`{}` has no effect in Perry",
+                cut(&a.key, 80)
+            )));
+        }
+        if note.forced.is_some() {
+            return Err(ApiErr::bad_request(format!(
+                "Perry sets `{}` itself",
+                cut(&a.key, 80)
+            )));
+        }
+    }
+    if !a.value.is_null() {
+        let types: Vec<&str> = match prop.get("type") {
+            Some(Value::String(t)) => vec![t.as_str()],
+            Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !types.is_empty() && !types.iter().any(|t| json_type_matches(t, &a.value)) {
+            return Err(ApiErr::bad_request(format!(
+                "the value of `{}` must have the JSON type {}",
+                cut(&a.key, 80),
+                types.join(" or ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The new `settings.json`: the keys sorted, two-space indent, a final line break. A `null`
+/// value removes the key, so it goes back to the lower layer.
+fn settings_after(current: Option<&str>, key: &str, value: &Value) -> ApiResult<String> {
+    let mut map: Map<String, Value> = match current {
+        None => Map::new(),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => map,
+            _ => {
+                return Err(ApiErr::bad_request(
+                    "settings.json is not a valid JSON object. Fix it with the files area first",
+                ));
+            }
+        },
+    };
+    if value.is_null() {
+        map.remove(key);
+    } else {
+        map.insert(key.to_owned(), value.clone());
+    }
+    let sorted: BTreeMap<_, _> = map.into_iter().collect();
+    let mut text = serde_json::to_string_pretty(&sorted).map_err(ApiErr::internal)?;
+    text.push('\n');
+    Ok(text)
+}
+
+async fn plan_pi_settings(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "schema" => {
+            parse::<KeyArg>(args, "key (optional)")?;
+            Ok(plain("-"))
+        }
+        "get" => {
+            parse::<KeyArg>(args, "key (optional)")?;
+            Ok(plain("-"))
+        }
+        "set" => {
+            let a: SetSetting = parse(args, "key, value")?;
+            check_setting(ctx, &a).await?;
+            let layer = Layer::of(ctx, key.scope);
+            let old = get_row(ctx, &layer, SETTINGS_PATH).await?;
+            let new = settings_after(old.as_ref().map(|f| f.content.as_str()), &a.key, &a.value)?;
+            let mut plan = file_dialog(
+                key.scope,
+                SETTINGS_PATH,
+                format!("Change the pi setting {}?", cut(&a.key, 80)),
+                old.as_ref(),
+                Some(&new),
+                "A new session uses the change. A running session needs /reload or a restart.",
+                file_data(old.as_ref()),
+            );
+            plan.target = format!("{}:{SETTINGS_PATH}:{}", key.scope.label(), cut(&a.key, 80));
+            Ok(plan)
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_pi_settings(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "schema" => {
+            let a: KeyArg = parse(args, "key (optional)")?;
+            let Json(schema) = pi_settings::schema(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+            let props = schema
+                .schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(k) = a.key {
+                let Some(prop) = props.get(&k) else {
+                    return Err(ApiErr::not_found("pi setting"));
+                };
+                return Ok(
+                    json!({"pi_version": schema.pi_version, "key": k, "schema": prop,
+                    "perry": schema.perry.get(&k)}),
+                );
+            }
+            // A short list: the keys that have an effect, with their type and the Perry note.
+            let keys: Vec<Value> = props
+                .iter()
+                .filter(|(k, _)| schema.perry.get(*k).is_none_or(|n| !n.hidden))
+                .map(|(k, prop)| {
+                    let note = schema.perry.get(k);
+                    let description = prop
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(|d| cut(d, 160));
+                    json!({"key": k, "type": prop.get("type"), "description": description,
+                        "group": note.map(|n| n.group.clone()),
+                        "warning": note.and_then(|n| n.warning.clone()),
+                        "forced": note.and_then(|n| n.forced.clone())})
+                })
+                .collect();
+            Ok(json!({"pi_version": schema.pi_version, "keys": keys,
+                "note": "Call pi_settings.schema with key to get the full schema of one key."}))
+        }
+        "get" => {
+            let a: KeyArg = parse(args, "key (optional)")?;
+            match key.scope {
+                Scope::Workspace => {
+                    let Json(resp) =
+                        pi_settings::values(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+                    let mut values = val(&resp.values)?;
+                    if let Some(k) = a.key {
+                        values = values.get(&k).cloned().unwrap_or(Value::Null);
+                    }
+                    Ok(json!({"values": values}))
+                }
+                Scope::Instance => {
+                    let Json(resp) = pi_settings::global_values(st(ctx), auth(ctx)).await?;
+                    let mut settings = pi_settings::redact(&Value::Object(resp.settings));
+                    if let Some(k) = a.key {
+                        settings = settings.get(&k).cloned().unwrap_or(Value::Null);
+                    }
+                    Ok(json!({"settings": settings}))
+                }
+            }
+        }
+        "set" => {
+            let a: SetSetting = parse(args, "key, value")?;
+            let layer = Layer::of(ctx, key.scope);
+            let now = get_row(ctx, &layer, SETTINGS_PATH).await?;
+            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            let new = settings_after(now.as_ref().map(|f| f.content.as_str()), &a.key, &a.value)?;
+            rest_put_file(ctx, key.scope, SETTINGS_PATH, new, planned_revision(plan)).await
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- providers ----
+
+const MODELS_PATH: &str = "models.json";
+
+fn provider_secret_name(id: &str) -> ApiResult<String> {
+    let name = format!("provider.{id}");
+    match rules::check_secret_name(&name) {
+        Ok(rules::SecretKind::Provider(_)) => Ok(name),
+        Ok(_) => Err(ApiErr::bad_request("the provider id is not valid")),
+        Err(_) => Err(ApiErr::bad_request(
+            "the provider id has 1 to 100 characters of a-z, A-Z, 0-9, dot, underscore and hyphen",
+        )),
+    }
+}
+
+/// A provider entry has no key. The key goes to the secret `provider.<id>`.
+fn check_provider_entry(entry: &Value) -> ApiResult<()> {
+    let Some(map) = entry.as_object() else {
+        return Err(ApiErr::bad_request("provider must be a JSON object"));
+    };
+    if map.get("apiKey").is_some_and(|k| k != "none") {
+        return Err(ApiErr::bad_request(
+            "a provider entry has no key. Give api_key, which goes into a secret. \
+             The placeholder \"none\" is allowed for a server that needs no key",
+        ));
+    }
+    if has_credential_url(entry) {
+        return Err(ApiErr::bad_request(
+            "a provider entry has no URL with a user name, a password or a key in the query. \
+             Give api_key, which goes into a secret",
+        ));
+    }
+    if let Some(headers) = map.get("headers") {
+        let Some(headers) = headers.as_object() else {
+            return Err(ApiErr::bad_request("headers must be a JSON object"));
+        };
+        if headers.keys().any(|name| header_can_hold_key(name)) {
+            return Err(ApiErr::bad_request(
+                "a header that can hold a key is not set in a provider entry. \
+                 Give api_key, which goes into a secret",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Parse `models.json`. A missing file is an empty object.
+fn models_parse(current: Option<&str>) -> ApiResult<Map<String, Value>> {
+    let bad = || {
+        ApiErr::bad_request(
+            "models.json is not valid: it must be a JSON object whose providers is an object. \
+             Fix it with the files area first",
+        )
+    };
+    let map = match current {
+        None => Map::new(),
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => map,
+            _ => return Err(bad()),
+        },
+    };
+    if map.get("providers").is_some_and(|p| !p.is_object()) {
+        return Err(bad());
+    }
+    Ok(map)
+}
+
+fn models_text(map: Map<String, Value>) -> ApiResult<String> {
+    let sorted: BTreeMap<_, _> = map.into_iter().collect();
+    let mut text = serde_json::to_string_pretty(&sorted).map_err(ApiErr::internal)?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// The new `models.json` with one provider set. Other providers and keys stay.
+fn models_with(current: Option<&str>, id: &str, entry: &Value) -> ApiResult<String> {
+    let mut map = models_parse(current)?;
+    let mut providers = match map.remove("providers") {
+        Some(Value::Object(list)) => list,
+        _ => Map::new(),
+    };
+    providers.insert(id.to_owned(), entry.clone());
+    map.insert("providers".to_owned(), Value::Object(providers));
+    models_text(map)
+}
+
+/// The new `models.json` without one provider.
+fn models_without(current: Option<&str>, id: &str) -> ApiResult<String> {
+    let mut map = models_parse(current)?;
+    let mut providers = match map.remove("providers") {
+        Some(Value::Object(list)) => list,
+        _ => Map::new(),
+    };
+    if providers.remove(id).is_none() {
+        return Err(ApiErr::not_found("provider"));
+    }
+    map.insert("providers".to_owned(), Value::Object(providers));
+    models_text(map)
+}
+
+fn secret_scope(scope: Scope) -> SecretScope {
+    match scope {
+        Scope::Workspace => SecretScope::Workspace,
+        Scope::Instance => SecretScope::Global,
+    }
+}
+
+/// The metadata of a secret of the layer. `None` when it does not exist. A name is not secret.
+async fn secret_meta(
+    ctx: &ActionCtx<'_>,
+    scope: Scope,
+    name: &str,
+) -> ApiResult<Option<db::SecretMeta>> {
+    let kind = secret_scope(scope);
+    let owner = match scope {
+        Scope::Workspace => Some(ctx.workspace.id.as_str()),
+        Scope::Instance => None,
+    };
+    let rows = ctx.st.db.list_secrets(kind, owner).await?;
+    Ok(rows.into_iter().find(|m| m.name == name))
+}
+
+/// Whether the user of the call can change the secrets of the layer.
+async fn can_secrets(ctx: &ActionCtx<'_>, scope: Scope) -> ApiResult<bool> {
+    Ok(match scope {
+        // An instance admin has the right: the gate checked it.
+        Scope::Instance => true,
+        Scope::Workspace => {
+            ctx.st
+                .db
+                .can(
+                    &ctx.user.user_id,
+                    Action::ManageSecrets,
+                    Some(&ctx.workspace.id),
+                )
+                .await?
+        }
+    })
+}
+
+async fn rest_put_secret(
+    ctx: &ActionCtx<'_>,
+    scope: Scope,
+    name: &str,
+    value: String,
+) -> ApiResult<String> {
+    let req = PutSecretRequest { value };
+    let (headers, _) = match scope {
+        Scope::Workspace => {
+            secrets::put(
+                st(ctx),
+                auth(ctx),
+                Path((wsid(ctx)?, name.to_owned())),
+                Body(req),
+            )
+            .await?
+        }
+        Scope::Instance => {
+            secrets::put_global(st(ctx), auth(ctx), Path(name.to_owned()), Body(req)).await?
+        }
+    };
+    Ok(sync_of(&headers).to_owned())
+}
+
+async fn rest_delete_secret(ctx: &ActionCtx<'_>, scope: Scope, name: &str) -> ApiResult<String> {
+    let (_, headers) = match scope {
+        Scope::Workspace => {
+            secrets::delete(st(ctx), auth(ctx), Path((wsid(ctx)?, name.to_owned()))).await?
+        }
+        Scope::Instance => {
+            secrets::delete_global(st(ctx), auth(ctx), Path(name.to_owned())).await?
+        }
+    };
+    Ok(sync_of(&headers).to_owned())
+}
+
+/// The host of a URL for the dialog and the record. It has no user, no path and no query,
+/// because they can hold a key.
+fn endpoint(base_url: &str) -> ApiResult<String> {
+    let url = url::Url::parse(base_url.trim())
+        .map_err(|_| ApiErr::bad_request("base_url is not a valid URL"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ApiErr::bad_request("base_url must use http or https"));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| ApiErr::bad_request("base_url has no host"))?;
+    Ok(match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    })
+}
+
+async fn plan_providers(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "set" => {
+            let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
+            let secret = provider_secret_name(&a.id)?;
+            check_provider_entry(&a.provider)?;
+            let mut note = String::new();
+            let mut key_state = Value::Null;
+            if let Some(value) = &a.api_key {
+                rules::check_secret_value(&rules::SecretKind::Provider(a.id.clone()), value)
+                    .map_err(ApiErr::bad_request)?;
+                if !can_secrets(ctx, key.scope).await? {
+                    return Err(ApiErr::forbidden(
+                        "the user of this session cannot change secrets, so it cannot set a key",
+                    ));
+                }
+                let meta = secret_meta(ctx, key.scope, &secret).await?;
+                note = format!("Key: set the secret {secret}. The value is not shown.");
+                key_state = json!({"updated_at": meta.map(|m| m.updated_at)});
+            }
+            let old = get_row(ctx, &layer, MODELS_PATH).await?;
+            let new = models_with(old.as_ref().map(|f| f.content.as_str()), &a.id, &a.provider)?;
+            let mut plan = file_dialog(
+                key.scope,
+                MODELS_PATH,
+                format!("Set the {} provider {}?", key.scope.label(), cut(&a.id, 80)),
+                old.as_ref(),
+                Some(&new),
+                &note,
+                json!({"revision": old.as_ref().map(|f| f.revision), "key": key_state}),
+            );
+            plan.target = format!("{}:provider:{}", key.scope.label(), a.id);
+            Ok(plan)
+        }
+        "delete" => {
+            let a: IdArg = parse(args, "id")?;
+            let secret = provider_secret_name(&a.id)?;
+            let old = get_row(ctx, &layer, MODELS_PATH).await?;
+            let new = models_without(old.as_ref().map(|f| f.content.as_str()), &a.id)?;
+            let meta = secret_meta(ctx, key.scope, &secret).await?;
+            let delete_key = meta.is_some() && can_secrets(ctx, key.scope).await?;
+            let note = if delete_key {
+                format!("Key: delete the secret {secret}.")
+            } else if meta.is_some() {
+                format!("The secret {secret} stays, because this user cannot change secrets.")
+            } else {
+                String::new()
+            };
+            let mut plan = file_dialog(
+                key.scope,
+                MODELS_PATH,
+                format!(
+                    "Delete the {} provider {}?",
+                    key.scope.label(),
+                    cut(&a.id, 80)
+                ),
+                old.as_ref(),
+                Some(&new),
+                &note,
+                json!({"revision": old.as_ref().map(|f| f.revision),
+                    "key": if delete_key {json!({"updated_at": meta.map(|m| m.updated_at)})}
+                        else {Value::Null}}),
+            );
+            plan.target = format!("{}:provider:{}", key.scope.label(), a.id);
+            Ok(plan)
+        }
+        "discover" => {
+            let a: Discover = parse(args, "base_url, api_key (optional)")?;
+            if a.base_url.trim().is_empty() {
+                return Err(ApiErr::bad_request("base_url is empty"));
+            }
+            let host = endpoint(&a.base_url)?;
+            let key_note = if a.api_key.is_some() {
+                "The key that you gave goes to this host as a bearer token."
+            } else {
+                "No key is sent."
+            };
+            Ok(dialog(
+                format!("discover:{host}"),
+                "Ask an endpoint for its models?",
+                format!(
+                    "The workspace container will ask {host} for its list of models. \
+                     The container can reach hosts that you cannot. {key_note} \
+                     The call changes no setting."
+                ),
+                Value::Null,
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_providers(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => {
+            let row = get_row(ctx, &layer, MODELS_PATH).await?;
+            let mut map = models_parse(row.as_ref().map(|f| f.content.as_str()))?;
+            let mut value = Value::Object(std::mem::take(&mut map));
+            redact_models(&mut value);
+            let providers = value
+                .get("providers")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            let with_keys = can_secrets(ctx, key.scope).await?;
+            let mut out = Vec::new();
+            for (id, entry) in providers.as_object().into_iter().flatten() {
+                let mut item = json!({"id": id, "provider": entry});
+                if with_keys && let Ok(name) = provider_secret_name(id) {
+                    let set = secret_meta(ctx, key.scope, &name).await?.is_some();
+                    item["key_secret_set"] = json!(set);
+                }
+                out.push(item);
+            }
+            Ok(json!({"providers": out,
+                "revision": row.as_ref().map(|f| f.revision)}))
+        }
+        "set" => {
+            let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
+            let secret = provider_secret_name(&a.id)?;
+            let now = get_row(ctx, &layer, MODELS_PATH).await?;
+            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            // The key is checked before the first write, so a conflict changes nothing.
+            if a.api_key.is_some() {
+                let meta = secret_meta(ctx, key.scope, &secret).await?;
+                let planned = plan.data["key"]["updated_at"].as_str();
+                if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
+                    return Err(changed());
+                }
+            }
+            let new = models_with(now.as_ref().map(|f| f.content.as_str()), &a.id, &a.provider)?;
+            let mut out =
+                rest_put_file(ctx, key.scope, MODELS_PATH, new, planned_revision(plan)).await?;
+            if let Some(value) = a.api_key {
+                match rest_put_secret(ctx, key.scope, &secret, value).await {
+                    Ok(sync) => {
+                        out["key_secret"] = json!(secret);
+                        if sync != "ok" {
+                            out["sync"] = json!(sync);
+                        }
+                    }
+                    Err(err) => {
+                        return Err(ApiErr::new(
+                            err.status,
+                            err.code,
+                            format!(
+                                "models.json changed, but the key was not saved ({}). \
+                                 Set the secret {secret} with the secrets area",
+                                err.message
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "delete" => {
+            let a: IdArg = parse(args, "id")?;
+            let secret = provider_secret_name(&a.id)?;
+            let now = get_row(ctx, &layer, MODELS_PATH).await?;
+            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            let delete_key = !plan.data["key"].is_null();
+            if delete_key {
+                let meta = secret_meta(ctx, key.scope, &secret).await?;
+                let planned = plan.data["key"]["updated_at"].as_str();
+                if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
+                    return Err(changed());
+                }
+            }
+            let new = models_without(now.as_ref().map(|f| f.content.as_str()), &a.id)?;
+            let mut out =
+                rest_put_file(ctx, key.scope, MODELS_PATH, new, planned_revision(plan)).await?;
+            if delete_key {
+                match rest_delete_secret(ctx, key.scope, &secret).await {
+                    Ok(_) => out["key_secret_deleted"] = json!(secret),
+                    Err(err) if err.status == StatusCode::NOT_FOUND => {}
+                    Err(err) => {
+                        return Err(ApiErr::new(
+                            err.status,
+                            err.code,
+                            format!(
+                                "the provider was removed from models.json, but the key was not \
+                                 deleted ({}). Delete the secret {secret} with the secrets area",
+                                err.message
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        "discover" => {
+            let a: Discover = parse(args, "base_url, api_key (optional)")?;
+            // The route never reads a stored key. It sends only the key of this call.
+            let Json(models) = pi_settings::provider_models(
+                st(ctx),
+                auth(ctx),
+                Path(wsid(ctx)?),
+                Body(ProviderModelsRequest {
+                    base_url: a.base_url,
+                    api_key: a.api_key,
+                }),
+            )
+            .await?;
+            Ok(json!({"model_ids": models.model_ids}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- env ----
+
+fn check_env_name(name: &str) -> ApiResult<()> {
+    env::check_name(name).map_err(|e| match e {
+        env::NameError::Invalid => {
+            ApiErr::bad_request("the name is not valid (letters, digits and `_`, at most 128)")
+        }
+        env::NameError::Reserved => ApiErr::bad_request("the name is reserved"),
+    })
+}
+
+async fn env_snapshot(ctx: &ActionCtx<'_>, scope: Scope) -> ApiResult<db::EnvList> {
+    let owner = match scope {
+        Scope::Workspace => Some(ctx.workspace.id.as_str()),
+        Scope::Instance => None,
+    };
+    Ok(ctx.st.db.list_env(owner).await?)
+}
+
+/// The own rows after a change. `value: None` unsets a name (a workspace) or removes it (the
+/// instance).
+fn env_rows_after(scope: Scope, rows: &[EnvRow], name: &str, value: Option<&str>) -> Vec<EnvRow> {
+    let mut out: Vec<EnvRow> = rows.iter().filter(|r| r.name != name).cloned().collect();
+    match (value, scope) {
+        (Some(v), _) => out.push(EnvRow {
+            name: name.to_owned(),
+            value: Some(v.to_owned()),
+            unset: false,
+        }),
+        (None, Scope::Workspace) => out.push(EnvRow {
+            name: name.to_owned(),
+            value: None,
+            unset: true,
+        }),
+        (None, Scope::Instance) => {}
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+async fn plan_env(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "get" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "set" => {
+            let a: EnvSet = parse(args, "name, value")?;
+            check_env_name(&a.name)?;
+            if a.value.contains('\0') || a.value.len() > env::MAX_VALUE_BYTES {
+                return Err(ApiErr::bad_request("the value is not valid or too long"));
+            }
+            let list = env_snapshot(ctx, key.scope).await?;
+            let exists = list.rows.iter().any(|r| r.name == a.name && !r.unset);
+            // The dialog has the name and the size. The value can hold a key, so it is not
+            // shown. The user can read the variables in the app.
+            Ok(dialog(
+                format!("{}:env:{}", key.scope.label(), a.name),
+                format!("Set the {} variable {}?", key.scope.label(), a.name),
+                format!(
+                    "{} environment: {} the variable {} (a value of {} bytes). \
+                     The value is not shown here.",
+                    label(key.scope),
+                    if exists { "replace" } else { "add" },
+                    a.name,
+                    a.value.len()
+                ),
+                json!({"revision": list.revision}),
+            ))
+        }
+        "unset" => {
+            let a: NameArg = parse(args, "name")?;
+            check_env_name(&a.name)?;
+            let list = env_snapshot(ctx, key.scope).await?;
+            if key.scope == Scope::Instance && !list.rows.iter().any(|r| r.name == a.name) {
+                return Err(ApiErr::not_found("variable"));
+            }
+            let what = match key.scope {
+                Scope::Workspace => {
+                    "unset the variable (it is not in the environment of this workspace)"
+                }
+                Scope::Instance => "remove the variable",
+            };
+            Ok(dialog(
+                format!("{}:env:{}", key.scope.label(), a.name),
+                format!("Unset the {} variable {}?", key.scope.label(), a.name),
+                format!("{} environment: {what} {}.", label(key.scope), a.name),
+                json!({"revision": list.revision}),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_env(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "get" => match key.scope {
+            Scope::Workspace => {
+                let Json(v) =
+                    env_settings::get_workspace(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+                val(&v)
+            }
+            Scope::Instance => {
+                let Json(v) = env_settings::get_global(st(ctx), auth(ctx)).await?;
+                val(&v)
+            }
+        },
+        "set" | "unset" => {
+            let (name, value) = if key.action == "set" {
+                let a: EnvSet = parse(args, "name, value")?;
+                (a.name, Some(a.value))
+            } else {
+                let a: NameArg = parse(args, "name")?;
+                (a.name, None)
+            };
+            let list = env_snapshot(ctx, key.scope).await?;
+            if Some(list.revision) != plan.data.get("revision").and_then(Value::as_i64) {
+                return Err(changed());
+            }
+            let rows = env_rows_after(key.scope, &list.rows, &name, value.as_deref());
+            let revision = u64::try_from(list.revision).map_err(|_| changed())?;
+            let (headers, new_revision) = match key.scope {
+                Scope::Workspace => {
+                    let items = rows
+                        .into_iter()
+                        .map(|r| WorkspaceEnvVar {
+                            name: r.name,
+                            value: r.value,
+                            unset: r.unset,
+                        })
+                        .collect();
+                    let (h, Json(v)) = env_settings::put_workspace(
+                        st(ctx),
+                        auth(ctx),
+                        Path(wsid(ctx)?),
+                        Body(PutWorkspaceEnv { items, revision }),
+                    )
+                    .await
+                    .map_err(target_changed)?;
+                    (h, v.revision)
+                }
+                Scope::Instance => {
+                    let items = rows
+                        .into_iter()
+                        .map(|r| EnvVar {
+                            name: r.name,
+                            value: r.value.unwrap_or_default(),
+                        })
+                        .collect();
+                    let (h, Json(v)) = env_settings::put_global(
+                        st(ctx),
+                        auth(ctx),
+                        Body(PutGlobalEnv { items, revision }),
+                    )
+                    .await
+                    .map_err(target_changed)?;
+                    (h, v.revision)
+                }
+            };
+            Ok(json!({"name": name, "revision": new_revision, "sync": sync_of(&headers)}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- secrets ----
+
+async fn plan_secrets(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "set" => {
+            let a: SecretSet = parse(args, "name, value")?;
+            let kind = rules::check_secret_name(&a.name).map_err(ApiErr::bad_request)?;
+            rules::check_secret_value(&kind, &a.value).map_err(ApiErr::bad_request)?;
+            let meta = secret_meta(ctx, key.scope, &a.name).await?;
+            Ok(dialog(
+                format!("{}:secret:{}", key.scope.label(), a.name),
+                format!("Set the {} secret {}?", key.scope.label(), a.name),
+                format!(
+                    "{} secret: {} {}. The value is not shown.",
+                    label(key.scope),
+                    if meta.is_some() { "replace" } else { "add" },
+                    a.name
+                ),
+                json!({"updated_at": meta.map(|m| m.updated_at)}),
+            ))
+        }
+        "delete" => {
+            let a: NameArg = parse(args, "name")?;
+            rules::check_secret_name(&a.name).map_err(ApiErr::bad_request)?;
+            let meta = secret_meta(ctx, key.scope, &a.name)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("secret"))?;
+            Ok(dialog(
+                format!("{}:secret:{}", key.scope.label(), a.name),
+                format!("Delete the {} secret {}?", key.scope.label(), a.name),
+                format!("{} secret: delete {}.", label(key.scope), a.name),
+                json!({"updated_at": meta.updated_at}),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_secrets(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "list" => {
+            let list = match key.scope {
+                Scope::Workspace => secrets::list(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?,
+                Scope::Instance => secrets::list_global(st(ctx), auth(ctx)).await?,
+            };
+            let names: Vec<Value> = list
+                .0
+                .items
+                .iter()
+                .map(|s| json!({"name": s.name, "updated_at": s.updated_at}))
+                .collect();
+            Ok(json!({"secrets": names,
+                "note": "Names only. A value is never read back."}))
+        }
+        "set" => {
+            let a: SecretSet = parse(args, "name, value")?;
+            let meta = secret_meta(ctx, key.scope, &a.name).await?;
+            let planned = plan.data["updated_at"].as_str();
+            if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
+                return Err(changed());
+            }
+            let sync = rest_put_secret(ctx, key.scope, &a.name, a.value).await?;
+            Ok(json!({"name": a.name, "set": true, "sync": sync}))
+        }
+        "delete" => {
+            let a: NameArg = parse(args, "name")?;
+            let meta = secret_meta(ctx, key.scope, &a.name)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("secret"))?;
+            if Some(meta.updated_at.as_str()) != plan.data["updated_at"].as_str() {
+                return Err(changed());
+            }
+            let sync = rest_delete_secret(ctx, key.scope, &a.name).await?;
+            Ok(json!({"name": a.name, "deleted": true, "sync": sync}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- projects ----
+
+/// A project of this workspace, by id or by slug.
+async fn find_project(ctx: &ActionCtx<'_>, text: &str) -> ApiResult<db::Project> {
+    let by_id = ctx.st.db.get_project(text).await?;
+    let row = match by_id {
+        Some(row) => Some(row),
+        None => {
+            ctx.st
+                .db
+                .get_project_by_slug(&ctx.workspace.id, text)
+                .await?
+        }
+    };
+    row.filter(|p| p.workspace_id == ctx.workspace.id)
+        .ok_or_else(|| ApiErr::not_found("project"))
+}
+
+fn project_state(p: &db::Project) -> Value {
+    json!({"id": p.id, "name": p.name, "default_branch": p.default_branch,
+        "archived": p.archived_at.is_some()})
+}
+
+fn project_pid(p: &db::Project) -> ApiResult<ProjectId> {
+    mapping::id(&p.id)
+}
+
+async fn plan_projects(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "branches" => {
+            let a: Branches = parse(args, "project, q (optional), limit (optional)")?;
+            let p = find_project(ctx, &a.project).await?;
+            Ok(plain(format!("project:{}", p.slug)))
+        }
+        "add" => {
+            let a: ProjectAdd = parse(args, "slug, name, git_url, default_branch (optional)")?;
+            validate_slug(&a.slug)?;
+            validate_ref("git_url", &a.git_url)?;
+            if let Some(branch) = &a.default_branch {
+                validate_ref("default_branch", branch)?;
+            }
+            if a.name.trim().is_empty() {
+                return Err(ApiErr::bad_request("name must not be empty"));
+            }
+            if ctx
+                .st
+                .db
+                .get_project_by_slug(&ctx.workspace.id, &a.slug)
+                .await?
+                .is_some()
+            {
+                return Err(ApiErr::conflict("a project with this slug exists"));
+            }
+            Ok(plain(format!("project:{}", a.slug)))
+        }
+        "update" => {
+            let a: ProjectUpdate =
+                parse(args, "project, name (optional), default_branch (optional)")?;
+            if a.name.is_none() && a.default_branch.is_none() {
+                return Err(ApiErr::bad_request("give a name or a default_branch"));
+            }
+            let p = find_project(ctx, &a.project).await?;
+            Ok(Plan {
+                data: project_state(&p),
+                ..plain(format!("project:{}", p.slug))
+            })
+        }
+        "archive" | "delete" => {
+            let a: ProjectRef = parse(args, "project")?;
+            let p = find_project(ctx, &a.project).await?;
+            let mut plan = Plan {
+                data: project_state(&p),
+                ..plain(format!("project:{}", p.slug))
+            };
+            if key.action == "delete" {
+                plan.title = format!("Delete the project {}?", cut(&p.name, 80));
+                plan.message = format!(
+                    "Delete the project {} ({}) from this workspace. \
+                     The server archives the project. The files stay in the workspace container. \
+                     Sessions of the project keep their history.",
+                    cut(&p.name, 80),
+                    p.slug
+                );
+            }
+            Ok(plan)
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_projects(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "list" => {
+            let Json(list) = projects::list(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+            val(&list)
+        }
+        "branches" => {
+            let a: Branches = parse(args, "project, q (optional), limit (optional)")?;
+            let p = find_project(ctx, &a.project).await?;
+            let Json(list) = projects::branches(
+                st(ctx),
+                auth(ctx),
+                Path(project_pid(&p)?),
+                Query(BranchesQuery {
+                    q: a.q,
+                    limit: a.limit,
+                }),
+            )
+            .await?;
+            val(&list)
+        }
+        "add" => {
+            let a: ProjectAdd = parse(args, "slug, name, git_url, default_branch (optional)")?;
+            let (_, Json(p)) = projects::create(
+                st(ctx),
+                auth(ctx),
+                Path(wsid(ctx)?),
+                Body(CreateProjectRequest {
+                    slug: a.slug,
+                    name: a.name,
+                    git_url: Some(a.git_url),
+                    default_branch: a.default_branch,
+                }),
+            )
+            .await?;
+            val(&p)
+        }
+        "update" | "archive" | "delete" => {
+            let reference = match key.action {
+                "update" => parse::<ProjectUpdate>(args, "project, name, default_branch")?.project,
+                _ => parse::<ProjectRef>(args, "project")?.project,
+            };
+            let p = find_project(ctx, &reference).await?;
+            // The project must be the one of the plan.
+            if project_state(&p) != plan.data {
+                return Err(changed());
+            }
+            let pid = project_pid(&p)?;
+            match key.action {
+                "update" => {
+                    let a: ProjectUpdate = parse(args, "project, name, default_branch")?;
+                    let Json(row) = projects::update(
+                        st(ctx),
+                        auth(ctx),
+                        Path(pid),
+                        Body(UpdateProjectRequest {
+                            name: a.name,
+                            default_branch: a.default_branch,
+                            archived: None,
+                        }),
+                    )
+                    .await?;
+                    val(&row)
+                }
+                "archive" => {
+                    let Json(row) = projects::update(
+                        st(ctx),
+                        auth(ctx),
+                        Path(pid),
+                        Body(UpdateProjectRequest {
+                            name: None,
+                            default_branch: None,
+                            archived: Some(true),
+                        }),
+                    )
+                    .await?;
+                    val(&row)
+                }
+                _ => {
+                    let _ = projects::delete(st(ctx), auth(ctx), Path(pid)).await?;
+                    Ok(json!({"deleted": p.slug, "archived": true}))
+                }
+            }
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- links ----
+
+async fn plan_links(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "create" => {
+            let a: LinkCreate = parse(args, "workspace (an id or a slug)")?;
+            let other = match ctx.st.db.get_workspace(&a.workspace).await? {
+                Some(w) => Some(w),
+                None => ctx.st.db.get_workspace_by_slug(&a.workspace).await?,
+            };
+            // A workspace that the user cannot see is not found, as in the route.
+            let other = match other {
+                Some(w)
+                    if ctx
+                        .st
+                        .db
+                        .can(&ctx.user.user_id, Action::View, Some(&w.id))
+                        .await? =>
+                {
+                    w
+                }
+                _ => return Err(ApiErr::not_found("workspace")),
+            };
+            if other.id == ctx.workspace.id {
+                return Err(ApiErr::bad_request("a workspace cannot link to itself"));
+            }
+            if !ctx
+                .st
+                .db
+                .can(&ctx.user.user_id, Action::ManageMembers, Some(&other.id))
+                .await?
+            {
+                return Err(ApiErr::forbidden(
+                    "the user of this session must be an owner of both workspaces",
+                ));
+            }
+            let linked = ctx
+                .st
+                .db
+                .list_workspace_links(&ctx.workspace.id)
+                .await?
+                .iter()
+                .any(|l| l.other(&ctx.workspace.id) == Some(other.id.as_str()));
+            if linked {
+                return Err(ApiErr::conflict("these workspaces are linked already"));
+            }
+            Ok(dialog(
+                format!("link:{}", other.slug),
+                "Link two workspaces?",
+                format!(
+                    "Link this workspace with the workspace {} ({}). Sessions of each workspace \
+                     can then list the sessions of the other and send messages to them.",
+                    cut(&other.name, 80),
+                    other.slug
+                ),
+                json!({"other": other.id}),
+            ))
+        }
+        "remove" => {
+            let a: LinkRemove = parse(args, "link")?;
+            let row = ctx
+                .st
+                .db
+                .get_workspace_link(&a.link)
+                .await?
+                .filter(|l| l.other(&ctx.workspace.id).is_some())
+                .ok_or_else(|| ApiErr::not_found("link"))?;
+            let other_id = row.other(&ctx.workspace.id).unwrap_or_default().to_owned();
+            let other = ctx
+                .st
+                .db
+                .get_workspace(&other_id)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("workspace"))?;
+            // The route needs the right in one of the two workspaces.
+            let here = ctx
+                .st
+                .db
+                .can(
+                    &ctx.user.user_id,
+                    Action::ManageMembers,
+                    Some(&ctx.workspace.id),
+                )
+                .await?;
+            let there = here
+                || ctx
+                    .st
+                    .db
+                    .can(&ctx.user.user_id, Action::ManageMembers, Some(&other_id))
+                    .await?;
+            if !there {
+                return Err(ApiErr::forbidden(
+                    "the user of this session must be an owner of one of the linked workspaces",
+                ));
+            }
+            Ok(dialog(
+                format!("link:{}", row.id),
+                "Remove the link between two workspaces?",
+                format!(
+                    "Remove the link between this workspace and the workspace {} ({}). \
+                     Sessions can no longer message each other.",
+                    cut(&other.name, 80),
+                    other.slug
+                ),
+                json!({"link": row.id, "a": row.workspace_a, "b": row.workspace_b}),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_links(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "list" => {
+            let Json(list) = workspace_links::list(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+            val(&list)
+        }
+        "create" => {
+            let other = plan.data["other"].as_str().unwrap_or_default();
+            let (_, Json(link)) = workspace_links::create(
+                st(ctx),
+                auth(ctx),
+                Path(wsid(ctx)?),
+                Body(CreateWorkspaceLinkRequest {
+                    workspace_id: mapping::id(other)?,
+                }),
+            )
+            .await?;
+            val(&link)
+        }
+        "remove" => {
+            let a: LinkRemove = parse(args, "link")?;
+            let row = ctx
+                .st
+                .db
+                .get_workspace_link(&a.link)
+                .await?
+                .filter(|l| l.other(&ctx.workspace.id).is_some())
+                .ok_or_else(|| ApiErr::not_found("link"))?;
+            if plan.data["link"] != row.id
+                || plan.data["a"] != row.workspace_a
+                || plan.data["b"] != row.workspace_b
+            {
+                return Err(changed());
+            }
+            workspace_links::delete(st(ctx), auth(ctx), Path((wsid(ctx)?, row.id.clone()))).await?;
+            Ok(json!({"removed": row.id}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- the tool ----
+
 #[async_trait]
 impl AgentTool for Tool {
-    async fn plan(&self, _ctx: &ActionCtx<'_>, _action: &str, _args: &Value) -> ApiResult<Plan> {
-        Err(ApiErr::not_implemented(
-            "this tool has no actions in this version of the server",
-        ))
+    async fn plan(&self, ctx: &ActionCtx<'_>, action: &str, args: &Value) -> ApiResult<Plan> {
+        let key = parse_key(action)?;
+        match key.area {
+            "files" => plan_files(ctx, &key, args).await,
+            "pi_settings" => plan_pi_settings(ctx, &key, args).await,
+            "providers" => plan_providers(ctx, &key, args).await,
+            "env" => plan_env(ctx, &key, args).await,
+            "secrets" => plan_secrets(ctx, &key, args).await,
+            "projects" => plan_projects(ctx, &key, args).await,
+            "links" => plan_links(ctx, &key, args).await,
+            _ => Err(unknown(&key)),
+        }
     }
 
     async fn execute(
         &self,
-        _ctx: &ActionCtx<'_>,
-        _action: &str,
-        _args: &Value,
-        _plan: &Plan,
+        ctx: &ActionCtx<'_>,
+        action: &str,
+        args: &Value,
+        plan: &Plan,
     ) -> ApiResult<Value> {
-        Err(ApiErr::not_implemented(
-            "this tool has no actions in this version of the server",
-        ))
+        let key = parse_key(action)?;
+        match key.area {
+            "files" => run_files(ctx, &key, args, plan).await,
+            "pi_settings" => run_pi_settings(ctx, &key, args, plan).await,
+            "providers" => run_providers(ctx, &key, args, plan).await,
+            "env" => run_env(ctx, &key, args, plan).await,
+            "secrets" => run_secrets(ctx, &key, args, plan).await,
+            "projects" => run_projects(ctx, &key, args, plan).await,
+            "links" => run_links(ctx, &key, args, plan).await,
+            _ => Err(unknown(&key)),
+        }
     }
 }

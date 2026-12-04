@@ -145,17 +145,19 @@ pub const SESSION: &[Row] = &[
 
 /// `perry_config` (WI-160). Key: `<scope>.<area>.<action>`.
 pub const CONFIG: &[Row] = &[
-    // Workspace config files: `AGENTS.md`, prompts, skills, extensions, `models.json`.
-    read(CONFIG_TOOL, "workspace.files.list", CONFIG_RIGHT),
-    read(CONFIG_TOOL, "workspace.files.read", CONFIG_RIGHT),
+    // Workspace config files: `AGENTS.md`, prompts, skills, extensions, `models.json`. A read
+    // has the right of the REST route (`View`). WI-160 corrected the rights of the reads after it
+    // checked them against the routes (design-v10 section 7.4).
+    read(CONFIG_TOOL, "workspace.files.list", View),
+    read(CONFIG_TOOL, "workspace.files.read", View),
     gated(CONFIG_TOOL, "workspace.files.write", CONFIG_RIGHT),
     gated(CONFIG_TOOL, "workspace.files.delete", CONFIG_RIGHT),
     // Pi settings.
-    read(CONFIG_TOOL, "workspace.pi_settings.schema", CONFIG_RIGHT),
+    read(CONFIG_TOOL, "workspace.pi_settings.schema", View),
     read(CONFIG_TOOL, "workspace.pi_settings.get", CONFIG_RIGHT),
     gated(CONFIG_TOOL, "workspace.pi_settings.set", CONFIG_RIGHT),
     // Providers: `models.json`, the key secret and the discovery of models.
-    read(CONFIG_TOOL, "workspace.providers.list", CONFIG_RIGHT),
+    read(CONFIG_TOOL, "workspace.providers.list", View),
     gated(CONFIG_TOOL, "workspace.providers.set", CONFIG_RIGHT),
     gated(CONFIG_TOOL, "workspace.providers.delete", CONFIG_RIGHT),
     gated(CONFIG_TOOL, "workspace.providers.discover", CONFIG_RIGHT),
@@ -174,10 +176,12 @@ pub const CONFIG: &[Row] = &[
     free(CONFIG_TOOL, "workspace.projects.update", ManageProjects),
     free(CONFIG_TOOL, "workspace.projects.archive", ManageProjects),
     gated(CONFIG_TOOL, "workspace.projects.delete", ManageProjects),
-    // Workspace links. A link needs the owner of both workspaces or an admin.
+    // Workspace links. A new link needs the owner of both workspaces or an admin (the route
+    // checks the other workspace). A remove needs the owner of one of the two: the route checks
+    // it, so the row has `View`.
     read(CONFIG_TOOL, "workspace.links.list", View),
     gated(CONFIG_TOOL, "workspace.links.create", ManageMembers),
-    gated(CONFIG_TOOL, "workspace.links.remove", ManageMembers),
+    gated(CONFIG_TOOL, "workspace.links.remove", View),
     // The instance level: config files, pi settings and providers (the global layer), the
     // environment and the secrets. Admins in a private session only.
     instance_read("instance.files.list"),
