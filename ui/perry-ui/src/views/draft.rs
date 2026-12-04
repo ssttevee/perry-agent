@@ -16,6 +16,7 @@ use crate::model::forms::{
     DraftFields, ProjectChoice, build_chat_request, build_session_request, project_choices,
     workspace_project_choices,
 };
+use crate::model::links::{chip_title, link_label};
 use crate::model::pick_list;
 use crate::model::prompt;
 use crate::theme::theme;
@@ -25,8 +26,8 @@ use crate::views::session::attachments::{
     start_uploads,
 };
 use crate::views::session::{
-    PROMPT_MAX_HEIGHT, chip, column, link_button, link_chips, menu_chip, prompt_card, send_button,
-    thread_title,
+    LinkChip, PROMPT_MAX_HEIGHT, chip, column, link_button, link_chips, menu_chip, prompt_card,
+    send_button,
 };
 use crate::views::store_model::StoreModel;
 use crate::views::thread_picker::{ThreadPicker, ThreadPickerEvent};
@@ -134,6 +135,9 @@ pub struct DraftPane {
     /// The thread links popover, and the threads that the first prompt links.
     links: Entity<ThreadPicker>,
     link_ids: Vec<SessionId>,
+    /// The workspace of each linked thread that is in another workspace (WI-148).
+    link_workspaces:
+        std::collections::HashMap<SessionId, perry_protocol::workspace_links::LinkedWorkspace>,
     branches: Branches,
     /// The files of the first prompt. A draft has no image field in its request, so all go as
     /// uploaded files.
@@ -205,9 +209,12 @@ impl DraftPane {
                 |this, _, event: &Nav, window, cx| this.dialog_key(event.0, window, cx),
             ),
             cx.subscribe_in(&links, window, |this, _, event, window, cx| match event {
-                ThreadPickerEvent::Picked(id) => {
+                ThreadPickerEvent::Picked(id, workspace) => {
                     if !this.link_ids.contains(id) {
                         this.link_ids.push(*id);
+                        if let Some(w) = workspace {
+                            this.link_workspaces.insert(*id, w.clone());
+                        }
                     }
                     this.close_panel_focus(window, cx);
                 }
@@ -257,6 +264,7 @@ impl DraftPane {
             branch_search,
             links,
             link_ids: Vec::new(),
+            link_workspaces: Default::default(),
             branches: Branches::default(),
             attach: AttachUi::default(),
             request_id: new_request_id(cx),
@@ -637,6 +645,7 @@ impl DraftPane {
     /// Links and uploaded files belong to one workspace. Drop them when it changes.
     fn reset_extras(&mut self) {
         self.link_ids.clear();
+        self.link_workspaces.clear();
         // The numbers of the items are not used again: an upload of the old workspace that
         // ends later cannot match a new item.
         self.attach.items.clear();
@@ -647,7 +656,8 @@ impl DraftPane {
     /// when there is nothing to tell).
     fn keep_extras_for(&self, key: SessionKey) -> &'static str {
         for id in &self.link_ids {
-            self.store.add_pending_link(key, *id);
+            self.store
+                .add_pending_link_in(key, *id, self.link_workspaces.get(id).cloned());
         }
         if self.attach.items.files().is_empty() {
             ""
@@ -946,19 +956,41 @@ impl DraftPane {
         )
     }
 
+    /// The chips of the linked threads (the label of each).
+    fn link_chip_items(&self, cx: &gpui::App) -> Vec<LinkChip> {
+        let Some((server, workspace)) = self.chat_workspace(cx) else {
+            return Vec::new();
+        };
+        let model = self.model.read(cx);
+        let snap = &model.snapshot;
+        let linked = model.store.linked_groups(server, workspace);
+        self.link_ids
+            .iter()
+            .map(|id| LinkChip {
+                id: *id,
+                label: link_label(
+                    self.link_workspaces.get(id).map(|w| w.name.as_str()),
+                    &chip_title(snap, &linked, server, *id),
+                ),
+                // The draft is not a session: a chip has no click.
+                open: None,
+            })
+            .collect()
+    }
+
     /// The chips of the linked threads, above the card.
     fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let server = self.chat_workspace(cx).map(|(s, _)| s)?;
-        let snap = &self.model.read(cx).snapshot;
-        let items: Vec<(SessionId, String)> = self
-            .link_ids
-            .iter()
-            .map(|id| (*id, thread_title(snap, server, *id)))
-            .collect();
-        link_chips(items, cx, |this: &mut Self, id, cx| {
-            this.link_ids.retain(|x| *x != id);
-            cx.notify();
-        })
+        let items = self.link_chip_items(cx);
+        link_chips(
+            items,
+            cx,
+            |this: &mut Self, id, cx| {
+                this.link_ids.retain(|x| *x != id);
+                this.link_workspaces.remove(&id);
+                cx.notify();
+            },
+            None,
+        )
     }
 
     /// The content of the branch dialog: the search input and the matching branches.
@@ -1427,6 +1459,12 @@ impl DraftPane {
     pub(crate) fn test_add_link(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.link_ids.push(id);
         cx.notify();
+    }
+    pub(crate) fn test_link_chip_labels(&self, cx: &gpui::App) -> Vec<String> {
+        self.link_chip_items(cx)
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
     }
     pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
         self.link_ids.clone()

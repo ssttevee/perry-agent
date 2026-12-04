@@ -108,6 +108,13 @@ struct FakeState {
     /// The shared panel tabs by session ID, and the writes that the server took.
     panel_tabs: HashMap<String, perry_protocol::PanelTabs>,
     panel_tab_puts: Vec<(String, perry_protocol::rest::PutPanelTabs)>,
+    /// The links of every workspace (design v9 section 3). `None`: the route answers 404, like
+    /// a server before design v9.
+    links: Option<Vec<Value>>,
+    /// The number of requests of `GET /workspaces/{ws}/links`.
+    links_requests: usize,
+    /// The workspaces whose session list answers 403.
+    forbidden_lists: Vec<String>,
 }
 
 pub struct Shared {
@@ -195,6 +202,7 @@ impl Fake {
             .route("/api/v1/workspaces", get(workspaces).post(create_workspace))
             .route("/api/v1/workspaces/{ws}", patch(update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
+            .route("/api/v1/workspaces/{ws}/links", get(links))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
                 get(sessions).post(create_chat),
@@ -246,6 +254,25 @@ impl Fake {
 
     pub fn add_workspace(&self, v: Value) {
         self.with(|s| s.workspaces.push(v));
+    }
+
+    /// Set the answer of `GET /workspaces/{ws}/links`: link items, or `None` for a 404.
+    pub fn set_links(&self, items: Option<Vec<Value>>) {
+        self.with(|s| s.links = items);
+    }
+
+    pub fn links_requests(&self) -> usize {
+        self.with(|s| s.links_requests)
+    }
+
+    /// Make the session list of a workspace answer 403 (or answer again).
+    pub fn set_list_forbidden(&self, ws: &str, forbidden: bool) {
+        self.with(|s| {
+            s.forbidden_lists.retain(|w| w != ws);
+            if forbidden {
+                s.forbidden_lists.push(ws.to_owned());
+            }
+        });
     }
 
     pub fn add_project(&self, v: Value) {
@@ -660,8 +687,29 @@ async fn fork_session(
     (StatusCode::CREATED, axum::Json(session)).into_response()
 }
 
+async fn links(State(sh): St, h: HeaderMap, Path(_ws): Path<String>) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    st.links_requests += 1;
+    match st.links.clone() {
+        Some(items) => list(items),
+        None => (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no such route"}"#,
+        )
+            .into_response(),
+    }
+}
+
 async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
     auth!(sh, h);
+    if sh.state.lock().unwrap().forbidden_lists.contains(&ws) {
+        return (
+            StatusCode::FORBIDDEN,
+            r#"{"code":"forbidden","message":"no"}"#,
+        )
+            .into_response();
+    }
     let items = sh
         .state
         .lock()

@@ -198,6 +198,8 @@ pub fn open_main_window(store: ClientStore, cx: &mut App) -> gpui::Result<()> {
 }
 
 #[cfg(test)]
+mod cross_link_tests;
+#[cfg(test)]
 mod delegate_tests;
 #[cfg(test)]
 mod details_tests;

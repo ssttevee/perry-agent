@@ -1705,3 +1705,151 @@ async fn the_newest_page_shows_without_waiting_for_older_pages() {
     pending.abort();
     store.shutdown();
 }
+
+// ---- thread links across workspaces (WI-148, design v9 section 10.4) ----
+
+fn link_item(n: u64, other: u64, name: &str) -> serde_json::Value {
+    json!({"id": format!("link-{n}"),
+           "workspace": {"id": id(other), "name": name, "slug": name.to_lowercase()},
+           "created_by": id(900), "created_at": "2026-12-04T10:00:00Z"})
+}
+
+fn ws_id(n: u64) -> perry_protocol::WorkspaceId {
+    id(n).parse().unwrap()
+}
+
+#[tokio::test]
+async fn the_groups_of_the_linked_workspaces_load_when_asked_and_sort_by_name() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        session_json(40, 2, 2, "idle", "2026-03-02T00:00:00Z"),
+        session_json(50, 3, 2, "idle", "2026-03-03T00:00:00Z"),
+    ])
+    .await;
+    fake.set_links(Some(vec![
+        link_item(2, 3, "Zeta"),
+        link_item(1, 2, "alpha"),
+    ]));
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    // Nothing loads until the UI asks (the picker opens): an old server gets no request.
+    assert!(store.linked_groups(server, ws_id(1)).is_empty());
+    assert_eq!(fake.links_requests(), 0);
+    store
+        .refresh_linked_workspaces(server, ws_id(1))
+        .await
+        .unwrap();
+    let groups = store.linked_groups(server, ws_id(1));
+    let names: Vec<_> = groups.iter().map(|g| g.workspace.name.as_str()).collect();
+    assert_eq!(names, vec!["alpha", "Zeta"]);
+    assert_eq!(groups[0].sessions[0].id, sid(40));
+    assert_eq!(groups[1].sessions[0].id, sid(50));
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn an_old_server_gives_no_groups_and_a_forbidden_workspace_gives_no_group() {
+    let fake = fake_with_sessions(vec![
+        session_json(40, 2, 2, "idle", "2026-03-02T00:00:00Z"),
+        session_json(50, 3, 2, "idle", "2026-03-03T00:00:00Z"),
+    ])
+    .await;
+    // No links route: 404 is not an error.
+    fake.set_links(None);
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("ws", || store.workspaces(server).len() == 1).await;
+    store
+        .refresh_linked_workspaces(server, ws_id(1))
+        .await
+        .unwrap();
+    assert!(store.linked_groups(server, ws_id(1)).is_empty());
+    // A workspace that the user cannot view has no group. The other group stays.
+    fake.set_links(Some(vec![
+        link_item(1, 2, "Fabrum"),
+        link_item(2, 3, "Secret"),
+    ]));
+    fake.set_list_forbidden(&id(3), true);
+    store
+        .refresh_linked_workspaces(server, ws_id(1))
+        .await
+        .unwrap();
+    let groups = store.linked_groups(server, ws_id(1));
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].workspace.name, "Fabrum");
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn a_link_change_event_loads_the_groups_again_after_the_first_load() {
+    let fake =
+        fake_with_sessions(vec![session_json(40, 2, 2, "idle", "2026-03-02T00:00:00Z")]).await;
+    fake.set_links(Some(vec![]));
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("ws", || store.workspaces(server).len() == 1).await;
+    // An event before the first load starts no request.
+    fake.send(ServerMsg::WorkspaceLinksChanged {
+        workspace_id: ws_id(1),
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(fake.links_requests(), 0);
+    store
+        .refresh_linked_workspaces(server, ws_id(1))
+        .await
+        .unwrap();
+    assert!(store.linked_groups(server, ws_id(1)).is_empty());
+    // A person links a workspace. The event gives the group without a call of the UI.
+    fake.set_links(Some(vec![link_item(1, 2, "Fabrum")]));
+    fake.send(ServerMsg::WorkspaceLinksChanged {
+        workspace_id: ws_id(1),
+    });
+    wait_until("the group", || {
+        store.linked_groups(server, ws_id(1)).len() == 1
+    })
+    .await;
+    // The link goes: the group goes.
+    fake.set_links(Some(vec![]));
+    fake.send(ServerMsg::WorkspaceLinksChanged {
+        workspace_id: ws_id(1),
+    });
+    wait_until("no group", || {
+        store.linked_groups(server, ws_id(1)).is_empty()
+    })
+    .await;
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn a_pending_link_in_another_workspace_keeps_the_workspace_and_sends_only_the_id() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        session_json(40, 2, 2, "idle", "2026-03-02T00:00:00Z"),
+    ])
+    .await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let parent = SessionKey::new(server, sid(10));
+    let fabrum = perry_protocol::workspace_links::LinkedWorkspace {
+        id: ws_id(2),
+        name: "Fabrum".to_owned(),
+        slug: "fabrum".to_owned(),
+    };
+    assert!(store.add_pending_link_in(parent, sid(40), Some(fabrum.clone())));
+    // A second add (with or without a workspace) is a duplicate.
+    assert!(!store.add_pending_link(parent, sid(40)));
+    let entries = store.pending_link_entries(parent);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].workspace.as_ref(), Some(&fabrum));
+    assert_eq!(store.pending_links(parent), vec![sid(40)]);
+    store
+        .send_prompt_with_pending_links(parent, "go", PromptBehavior::Prompt, vec![])
+        .await
+        .unwrap();
+    // The request has the id only (the contract is `links: [session_id]`).
+    assert_eq!(fake.prompts()[0].1.links, vec![sid(40)]);
+    assert!(store.pending_link_entries(parent).is_empty());
+    store.shutdown();
+}

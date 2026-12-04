@@ -3,8 +3,8 @@
 
 use super::SessionPane;
 use super::transcript::column;
+use crate::model::links::{chip_title, link_label};
 use crate::model::prompt;
-use crate::model::snapshot::session_title;
 use crate::theme::theme;
 use crate::views::store_model::StoreModel;
 use crate::views::thread_picker::{ThreadPicker, ThreadPickerEvent};
@@ -16,7 +16,7 @@ use gpui::{
 };
 use perry_client_core::pi_parity::WidgetPlacement;
 use perry_client_core::{QueuedPrompts, SessionKey};
-use perry_protocol::SessionId;
+use perry_protocol::{SessionId, SessionTrigger};
 
 /// The width of the selector popovers.
 const POPOVER_WIDTH: f32 = 380.;
@@ -41,8 +41,8 @@ impl Popovers {
         let focus = cx.focus_handle();
         let subs = vec![
             cx.subscribe_in(&links, window, |this, _, event, window, cx| match event {
-                ThreadPickerEvent::Picked(id) => {
-                    this.add_link(*id, cx);
+                ThreadPickerEvent::Picked(id, workspace) => {
+                    this.add_link(*id, workspace.clone(), cx);
                     this.close_prompt_popovers(true, window, cx);
                 }
                 ThreadPickerEvent::Closed => {
@@ -252,19 +252,15 @@ pub fn queued_cards(
     Some(col.into_any_element())
 }
 
-/// The title of a thread for a chip. A thread that the client does not know has "Thread" and
-/// the end of its id.
-pub(crate) fn thread_title(
-    snap: &crate::model::snapshot::Snapshot,
-    server: perry_client_core::ServerId,
-    id: SessionId,
-) -> String {
-    snap.any_session(SessionKey::new(server, id))
-        .map(session_title)
-        .unwrap_or_else(|| {
-            let text = id.to_string();
-            format!("Thread {}", &text[text.len().saturating_sub(6)..])
-        })
+/// What a click on a chip does: open the thread `key` (of kind `SessionTrigger`).
+pub(crate) type OpenLink<T> = fn(&mut T, SessionKey, SessionTrigger, &mut Context<T>);
+
+/// One chip of a linked thread. `open` is set when a click can open the thread.
+pub(crate) struct LinkChip {
+    pub id: SessionId,
+    /// "<workspace> / <title>" for a thread of another workspace, else the title.
+    pub label: String,
+    pub open: Option<(SessionKey, SessionTrigger)>,
 }
 
 /// The "Link thread" button of a prompt card. `active` shows that the popover is open.
@@ -293,9 +289,10 @@ pub(crate) fn link_button<T: 'static>(
 
 /// The chips of linked threads. Each has an "x" that calls `remove`.
 pub(crate) fn link_chips<T: 'static>(
-    items: Vec<(SessionId, String)>,
+    items: Vec<LinkChip>,
     cx: &mut Context<T>,
     remove: fn(&mut T, SessionId, &mut Context<T>),
+    open: Option<OpenLink<T>>,
 ) -> Option<AnyElement> {
     if items.is_empty() {
         return None;
@@ -304,50 +301,71 @@ pub(crate) fn link_chips<T: 'static>(
     let chips: Vec<AnyElement> = items
         .into_iter()
         .enumerate()
-        .map(|(i, (id, title))| {
-            let selector = format!("link-chip-{id}");
-            let remove_selector = format!("link-remove-{id}");
-            div()
-                .id(("link-chip", i))
-                .debug_selector(move || selector)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(28.))
-                .pl_2()
-                .pr_1()
-                .max_w(px(260.))
-                .rounded_lg()
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
-                .text_size(px(12.))
-                .child(icon("link", t.muted).size(px(14.)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(t.text)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id(("link-remove", i))
-                        .debug_selector(move || remove_selector)
-                        .flex_none()
-                        .p_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(t.hover))
-                        .child(icon("x", t.muted).size(px(12.)))
-                        .tooltip(tip("Remove the link"))
-                        .on_click(cx.listener(move |this, _, _, cx| remove(this, id, cx))),
-                )
-                .into_any_element()
-        })
+        .map(
+            |(
+                i,
+                LinkChip {
+                    id,
+                    label: title,
+                    open: target,
+                },
+            )| {
+                let selector = format!("link-chip-{id}");
+                let remove_selector = format!("link-remove-{id}");
+                div()
+                    .id(("link-chip", i))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(28.))
+                    .pl_2()
+                    .pr_1()
+                    .max_w(px(260.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.card)
+                    .text_size(px(12.))
+                    .child(icon("link", t.muted).size(px(14.)))
+                    .child({
+                        let open_selector = format!("link-chip-open-{id}");
+                        let text = div()
+                            .id(("link-chip-text", i))
+                            .debug_selector(move || open_selector)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text)
+                            .child(title);
+                        match (open, target) {
+                            (Some(open), Some((key, kind))) => text
+                                .cursor_pointer()
+                                .tooltip(tip("Open the thread"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| open(this, key, kind, cx)),
+                                ),
+                            _ => text,
+                        }
+                    })
+                    .child(
+                        div()
+                            .id(("link-remove", i))
+                            .debug_selector(move || remove_selector)
+                            .flex_none()
+                            .p_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(t.hover))
+                            .child(icon("x", t.muted).size(px(12.)))
+                            .tooltip(tip("Remove the link"))
+                            .on_click(cx.listener(move |this, _, _, cx| remove(this, id, cx))),
+                    )
+                    .into_any_element()
+            },
+        )
         .collect();
     Some(
         div()
@@ -434,8 +452,16 @@ impl SessionPane {
         self.model.read(cx).store.pending_links(self.key)
     }
 
-    fn add_link(&mut self, target: SessionId, cx: &mut Context<Self>) {
-        self.model.read(cx).store.add_pending_link(self.key, target);
+    fn add_link(
+        &mut self,
+        target: SessionId,
+        workspace: Option<perry_protocol::workspace_links::LinkedWorkspace>,
+        cx: &mut Context<Self>,
+    ) {
+        self.model
+            .read(cx)
+            .store
+            .add_pending_link_in(self.key, target, workspace);
         cx.notify();
     }
 
@@ -448,18 +474,49 @@ impl SessionPane {
         )
     }
 
+    /// The chips of the pending links: label and the target that a click opens.
+    pub(super) fn link_chip_items(&self, cx: &App) -> Vec<LinkChip> {
+        let model = self.model.read(cx);
+        let snap = &model.snapshot;
+        let server = self.key.server;
+        let linked = snap
+            .any_session(self.key)
+            .map(|s| model.store.linked_groups(server, s.workspace_id))
+            .unwrap_or_default();
+        model
+            .store
+            .pending_link_entries(self.key)
+            .into_iter()
+            .map(|l| {
+                let title = chip_title(snap, &linked, server, l.id);
+                let key = SessionKey::new(server, l.id);
+                LinkChip {
+                    id: l.id,
+                    label: link_label(l.workspace.as_ref().map(|w| w.name.as_str()), &title),
+                    // A click opens a thread of another workspace if the client can show it.
+                    open: l
+                        .workspace
+                        .and(snap.any_session(key))
+                        .map(|s| (key, s.trigger)),
+                }
+            })
+            .collect()
+    }
+
     /// The chips of the linked threads, above the card. Each has an "x".
     pub(super) fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let snap = &self.model.read(cx).snapshot;
-        let items: Vec<(SessionId, String)> = self
-            .link_ids(cx)
-            .into_iter()
-            .map(|id| (id, thread_title(snap, self.key.server, id)))
-            .collect();
-        link_chips(items, cx, |this: &mut Self, id, cx| {
-            this.model.read(cx).store.remove_pending_link(this.key, id);
-            cx.notify();
-        })
+        let items = self.link_chip_items(cx);
+        link_chips(
+            items,
+            cx,
+            |this: &mut Self, id, cx| {
+                this.model.read(cx).store.remove_pending_link(this.key, id);
+                cx.notify();
+            },
+            Some(|_: &mut Self, key, kind, cx: &mut Context<Self>| {
+                cx.emit(super::PaneEvent::OpenThread(key, kind));
+            }),
+        )
     }
 
     /// `true` when the user is a viewer in the workspace of the session. When the client does

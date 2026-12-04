@@ -1,11 +1,16 @@
 //! The "Link thread" popover (WI-075, design-v5 section 8): a search field and the threads of
 //! the workspace. The prompt box and the draft both use it. The picker does not change any
 //! state. It emits [`ThreadPickerEvent::Picked`] and the owner adds the link.
+//!
+//! Since WI-148 the list has the own workspace first and then one group for each linked
+//! workspace (design v9 section 10.4). Headings show only when a linked group has a match. The
+//! keys move over the thread rows of all groups.
 
 use crate::host;
-use crate::model::links::{ThreadOption, thread_options};
+use crate::model::links::{ThreadGroup, ThreadOption, thread_groups};
 use crate::model::pick_list;
 use crate::theme::theme;
+use crate::views::settings::common::spawn_op;
 use crate::views::store_model::StoreModel;
 use crate::widgets::TextInput;
 use crate::widgets::input::{Changed, Nav, NavKey, focus_input};
@@ -14,13 +19,14 @@ use gpui::{
     prelude::*, px,
 };
 use perry_client_core::ServerId;
+use perry_protocol::workspace_links::LinkedWorkspace;
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 
 /// What the picker tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadPickerEvent {
-    /// The user picked a thread.
-    Picked(SessionId),
+    /// The user picked a thread. `workspace` is set for a thread of a linked workspace.
+    Picked(SessionId, Option<LinkedWorkspace>),
     /// The user pressed Escape in the search field.
     Closed,
 }
@@ -85,15 +91,28 @@ impl ThreadPicker {
         self.filter.update(cx, |f, cx| f.clear(window, cx));
         self.selected = None;
         focus_input(&self.filter, window, cx);
+        // Load the linked workspaces. The store tells the picker when the groups change. A
+        // failure keeps the groups that the picker has (an old server has none).
+        if let Some((server, workspace)) = self.scope {
+            let store = self.model.read(cx).store.clone();
+            spawn_op(
+                window,
+                cx,
+                async move { store.refresh_linked_workspaces(server, workspace).await },
+                |_, _, _, _| {},
+            );
+        }
         cx.notify();
     }
 
-    fn options(&self, cx: &gpui::App) -> Vec<ThreadOption> {
+    fn groups(&self, cx: &gpui::App) -> Vec<ThreadGroup> {
         let Some((server, workspace)) = self.scope else {
             return Vec::new();
         };
-        thread_options(
-            &self.model.read(cx).snapshot,
+        let model = self.model.read(cx);
+        thread_groups(
+            &model.snapshot,
+            &model.store.linked_groups(server, workspace),
             server,
             workspace,
             self.exclude,
@@ -101,6 +120,14 @@ impl ThreadPicker {
             self.filter.read(cx).text(),
             host::now_ms(cx) as i64,
         )
+    }
+
+    /// The thread rows of all groups, in the order of the screen.
+    fn options(&self, cx: &gpui::App) -> Vec<ThreadOption> {
+        self.groups(cx)
+            .into_iter()
+            .flat_map(|g| g.options)
+            .collect()
     }
 
     fn on_nav(&mut self, key: NavKey, cx: &mut Context<Self>) {
@@ -112,7 +139,7 @@ impl ThreadPicker {
             NavKey::Enter | NavKey::Tab => {
                 let row = pick_list::clamp(self.selected, options.len()).unwrap_or(0);
                 if let Some(o) = options.get(row) {
-                    cx.emit(ThreadPickerEvent::Picked(o.id));
+                    cx.emit(ThreadPickerEvent::Picked(o.id, o.workspace.clone()));
                 }
             }
             NavKey::AltEnter | NavKey::ShiftEnter => {}
@@ -124,8 +151,16 @@ impl ThreadPicker {
 impl Render for ThreadPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
-        let options = self.options(cx);
-        let selected = pick_list::clamp(self.selected, options.len());
+        let groups = self.groups(cx);
+        let headings = groups.iter().any(|g| g.workspace.is_some());
+        // One flat list of rows. The first row of a group has the heading.
+        let mut rows: Vec<(Option<String>, ThreadOption)> = Vec::new();
+        for g in groups {
+            for (n, o) in g.options.into_iter().enumerate() {
+                rows.push(((headings && n == 0).then(|| g.name.clone()), o));
+            }
+        }
+        let selected = pick_list::clamp(self.selected, rows.len());
         let mut list = div()
             .id("thread-list")
             .max_h(px(240.))
@@ -133,7 +168,7 @@ impl Render for ThreadPicker {
             .flex()
             .flex_col()
             .gap_1();
-        if options.is_empty() {
+        if rows.is_empty() {
             list = list.child(div().text_size(px(12.)).text_color(t.muted).child(
                 if self.scope.is_none() {
                     "There is no workspace for the links."
@@ -142,7 +177,25 @@ impl Render for ThreadPicker {
                 },
             ));
         }
-        for (i, o) in options.into_iter().enumerate() {
+        for (i, (heading, o)) in rows.into_iter().enumerate() {
+            if let Some(name) = heading {
+                list = list.child(
+                    div()
+                        .id(("thread-group", i))
+                        .debug_selector({
+                            let name = name.clone();
+                            move || format!("thread-group-{name}")
+                        })
+                        .px_2()
+                        .pt_1()
+                        .text_size(px(11.))
+                        .text_color(t.muted)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(name),
+                );
+            }
             let dot = match o.status {
                 SessionStatus::Running | SessionStatus::WaitingUi => t.warn,
                 SessionStatus::Error => t.error,
@@ -150,6 +203,7 @@ impl Render for ThreadPicker {
                 SessionStatus::Stopped => t.muted,
             };
             let id = o.id;
+            let workspace = o.workspace.clone();
             let selector = format!("thread-row-{id}");
             list = list.child(
                 div()
@@ -197,7 +251,9 @@ impl Render for ThreadPicker {
                     // before the pick.
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| cx.emit(ThreadPickerEvent::Picked(id))),
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(ThreadPickerEvent::Picked(id, workspace.clone()))
+                        }),
                     ),
             );
         }

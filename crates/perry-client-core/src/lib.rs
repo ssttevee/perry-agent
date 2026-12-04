@@ -32,6 +32,7 @@ pub mod error;
 pub mod http;
 pub mod ids;
 pub mod kv;
+mod linked;
 mod links;
 pub mod mailbox;
 pub mod mode;
@@ -57,6 +58,8 @@ pub use credentials::{CredentialStore, MemoryCredentials};
 pub use error::{Error, Result};
 pub use ids::{Scoped, ServerId, SessionKey, TerminalKey};
 pub use kv::{KeyValue, KeyValueCredentials, MemoryKeyValue, PersistentCache};
+pub use linked::LinkedGroup;
+pub use links::PendingLink;
 pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
 pub use mode::{
     ClientMode, can_remove_server, detect_mode, probe_version, reconcile_own_server,

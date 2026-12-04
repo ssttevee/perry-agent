@@ -707,6 +707,11 @@ impl FixtureServer {
     pub fn session_id(n: u64) -> String {
         id(n)
     }
+
+    /// The ID of a fixture workspace by its number (1, or 2 to 20 for `add_other_workspace`).
+    pub fn workspace_id(n: u64) -> String {
+        id(n)
+    }
 }
 
 fn settings_routes() -> Router<Arc<Shared>> {
@@ -853,6 +858,13 @@ async fn sessions(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     auth!(h);
+    if (2..=20).any(|n| ws == id(n) && sh.state.lock().unwrap().links.forbidden.contains(&n)) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"code": "forbidden", "message": "you cannot view this workspace"})),
+        )
+            .into_response();
+    }
     let items = sh
         .state
         .lock()

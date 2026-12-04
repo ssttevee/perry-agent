@@ -214,7 +214,9 @@ pub(crate) struct Inner {
     /// The executor lists and live status (see `store/executors.rs`).
     pub(crate) executors: Mutex<executors::ExecutorCache>,
     /// The links that the user added for the next prompt of a session (WI-072). Client state.
-    pub(crate) pending_links: Mutex<HashMap<SessionKey, Vec<SessionId>>>,
+    pub(crate) pending_links: Mutex<HashMap<SessionKey, Vec<crate::links::PendingLink>>>,
+    /// The linked workspaces of a workspace and their sessions (WI-148, `linked.rs`).
+    pub(crate) linked: Mutex<HashMap<(ServerId, WorkspaceId), crate::linked::LinkedState>>,
 }
 
 fn warn_cache<T>(what: &str, result: Result<T>) {
@@ -320,8 +322,10 @@ impl Inner {
     }
 
     /// Tell the clients that the links of a workspace may have changed.
-    pub fn notify_workspace_links(&self, server: ServerId, workspace: WorkspaceId) {
+    /// The linked groups that the client loaded for the workspace load again (WI-148).
+    pub fn notify_workspace_links(self: &Arc<Self>, server: ServerId, workspace: WorkspaceId) {
         self.notify(Change::WorkspaceLinks(server, workspace));
+        self.spawn_refresh_linked(server, workspace);
     }
 
     /// Take a ticket before a project request starts. A reload result is applied only if no
@@ -746,6 +750,7 @@ impl ClientStore {
             terminals: Mutex::new(HashMap::new()),
             executors: Mutex::new(Default::default()),
             pending_links: Mutex::new(HashMap::new()),
+            linked: Mutex::new(HashMap::new()),
         });
         for config in inner.cache.list_servers()? {
             let cached = inner.cache.load(config.id)?;

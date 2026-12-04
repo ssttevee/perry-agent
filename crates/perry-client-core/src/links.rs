@@ -10,24 +10,47 @@
 //! [`Change::SessionView`](crate::Change::SessionView) for the session.
 
 use perry_protocol::SessionId;
+use perry_protocol::workspace_links::LinkedWorkspace;
 
 use crate::ids::SessionKey;
 use crate::store::{Change, ClientStore};
+
+/// One pending link. `workspace` is set for a target in another (linked) workspace (WI-148,
+/// design v9 section 10.4). The request has only the id of the target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingLink {
+    pub id: SessionId,
+    pub workspace: Option<LinkedWorkspace>,
+}
 
 impl ClientStore {
     /// Add a link for the next prompt of `session`. Returns false when the link exists, or when
     /// it points to the session itself.
     pub fn add_pending_link(&self, session: SessionKey, target: SessionId) -> bool {
+        self.add_pending_link_in(session, target, None)
+    }
+
+    /// [`ClientStore::add_pending_link`] for a target that can be in another workspace. The
+    /// chip uses `workspace` for its name.
+    pub fn add_pending_link_in(
+        &self,
+        session: SessionKey,
+        target: SessionId,
+        workspace: Option<LinkedWorkspace>,
+    ) -> bool {
         if session.id == target {
             return false;
         }
         let added = {
             let mut all = self.inner.pending_links.lock().unwrap();
             let list = all.entry(session).or_default();
-            if list.contains(&target) {
+            if list.iter().any(|l| l.id == target) {
                 false
             } else {
-                list.push(target);
+                list.push(PendingLink {
+                    id: target,
+                    workspace,
+                });
                 true
             }
         };
@@ -45,7 +68,7 @@ impl ClientStore {
                 return false;
             };
             let before = list.len();
-            list.retain(|id| *id != target);
+            list.retain(|l| l.id != target);
             let removed = list.len() != before;
             if list.is_empty() {
                 all.remove(&session);
@@ -60,6 +83,14 @@ impl ClientStore {
 
     /// The pending links of a session, in the order that they were added.
     pub fn pending_links(&self, session: SessionKey) -> Vec<SessionId> {
+        self.pending_link_entries(session)
+            .into_iter()
+            .map(|l| l.id)
+            .collect()
+    }
+
+    /// The pending links with the workspace of each target in another workspace.
+    pub fn pending_link_entries(&self, session: SessionKey) -> Vec<PendingLink> {
         self.inner
             .pending_links
             .lock()
@@ -78,7 +109,7 @@ impl ClientStore {
                 return;
             };
             let before = list.len();
-            list.retain(|id| !sent.contains(id));
+            list.retain(|l| !sent.contains(&l.id));
             let changed = list.len() != before;
             if list.is_empty() {
                 all.remove(&session);

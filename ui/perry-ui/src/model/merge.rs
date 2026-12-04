@@ -14,6 +14,9 @@ pub struct ThreadLink {
     pub title: String,
     pub kind: SessionTrigger,
     pub archived: bool,
+    /// The workspace of the target, for a target in another workspace (design v9 section 10.3).
+    pub workspace_id: Option<perry_protocol::WorkspaceId>,
+    pub workspace_name: Option<String>,
 }
 
 /// The links in `details.links` of a `perry-thread-links` message. An entry with no valid id is
@@ -38,11 +41,25 @@ pub fn parse_thread_links(details: Option<&Value>) -> Vec<ThreadLink> {
                 .and_then(|k| serde_json::from_value(k.clone()).ok())
                 .unwrap_or(SessionTrigger::Manual);
             let archived = l.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            let workspace_id = l
+                .get("workspace_id")
+                .and_then(Value::as_str)
+                .and_then(|w| w.parse().ok());
+            // The name counts only together with a valid workspace id.
+            let workspace_name = workspace_id.and_then(|_| {
+                l.get("workspace_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            });
             Some(ThreadLink {
                 id,
                 title,
                 kind,
                 archived,
+                workspace_id,
+                workspace_name,
             })
         })
         .collect()
@@ -93,6 +110,22 @@ mod tests {
     use super::*;
     use crate::model::testutil::*;
     use serde_json::json;
+
+    #[test]
+    fn a_link_in_another_workspace_has_the_workspace_fields() {
+        let details = json!({"links": [
+            {"id": id(20), "title": "Button", "workspace_id": id(7), "workspace_name": " Fabrum "},
+            // A name without a valid workspace id does not count.
+            {"id": id(21), "workspace_id": "bad", "workspace_name": "Fabrum"},
+            {"id": id(22)},
+        ]});
+        let links = parse_thread_links(Some(&details));
+        assert_eq!(links[0].workspace_id, Some(id(7).parse().unwrap()));
+        assert_eq!(links[0].workspace_name.as_deref(), Some("Fabrum"));
+        assert_eq!(links[1].workspace_id, None);
+        assert_eq!(links[1].workspace_name, None);
+        assert_eq!(links[2].workspace_id, None);
+    }
 
     #[test]
     fn thread_links_are_read_from_the_details() {

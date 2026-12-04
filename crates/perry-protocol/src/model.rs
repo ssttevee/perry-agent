@@ -315,6 +315,13 @@ pub struct SessionLink {
     /// The target is archived. It stays readable.
     #[serde(default)]
     pub archived: bool,
+    // ---- WI-147 / WI-148 (design v9 section 10.2): a target in another workspace ----
+    /// The workspace of the target. Set only for a target in another workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    /// The name of that workspace. Set together with `workspace_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
 }
 
 /// The settle and seen state of one session for one user.
@@ -523,5 +530,32 @@ impl QueuedPrompts {
 
     pub fn is_empty(&self) -> bool {
         self.steering.is_empty() && self.follow_up.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod session_link_tests {
+    use super::*;
+
+    #[test]
+    fn a_link_in_another_workspace_has_the_two_optional_fields() {
+        let old = serde_json::json!({
+            "id": "0190a000-0000-7000-8000-000000000020",
+            "title": "Plan", "kind": "manual", "archived": false
+        });
+        // An old payload has no workspace fields and does not write them back.
+        let link: SessionLink = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(
+            (link.workspace_id, link.workspace_name.clone()),
+            (None, None)
+        );
+        assert_eq!(serde_json::to_value(&link).unwrap(), old);
+        // A link of another workspace has both fields.
+        let mut new = old;
+        new["workspace_id"] = "0190a000-0000-7000-8000-000000000007".into();
+        new["workspace_name"] = "Fabrum".into();
+        let link: SessionLink = serde_json::from_value(new.clone()).unwrap();
+        assert_eq!(link.workspace_name.as_deref(), Some("Fabrum"));
+        assert_eq!(serde_json::to_value(&link).unwrap(), new);
     }
 }
