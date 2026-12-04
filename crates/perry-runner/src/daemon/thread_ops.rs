@@ -80,15 +80,27 @@ pub async fn search(
             tracing::warn!(thread = %file.thread_id, "a file to search is outside the session directory");
             continue;
         };
-        let Ok((_, entries)) = read_session_file(path).await else {
-            continue;
-        };
+        // The budget holds inside a file too: a large file ends the search early, and the answer
+        // says so. A blocking search that is still busy ends alone, and its result is dropped.
+        let remaining = budget.saturating_sub(started.elapsed());
         let query = query.clone();
-        let found = tokio::task::spawn_blocking(move || {
-            search_entries(file.thread_id, file.title.as_deref(), &entries, &query)
-        })
-        .await
-        .map_err(|e| OpError::new("internal", e.to_string()))?;
+        let work = async {
+            let Ok((_, entries)) = read_session_file(path).await else {
+                return Ok(Vec::new());
+            };
+            tokio::task::spawn_blocking(move || {
+                search_entries(file.thread_id, file.title.as_deref(), &entries, &query)
+            })
+            .await
+            .map_err(|e| OpError::new("internal", e.to_string()))
+        };
+        let found = match tokio::time::timeout(remaining, work).await {
+            Ok(found) => found?,
+            Err(_) => {
+                incomplete = true;
+                break;
+            }
+        };
         hits.extend(found);
         // Keep the memory low: a file cannot add more than `limit` hits that count.
         if hits.len() > limit.saturating_mul(4).max(64) {

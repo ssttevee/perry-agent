@@ -342,25 +342,37 @@ fn file_of(row: &db::Session) -> Option<SearchFile> {
     })
 }
 
-/// The sessions of a workspace that a search covers: the sessions that are not archived, the
-/// newest first. `skip` is the asking session: its own transcript has the query already.
+/// The sessions of a linked workspace that a search covers: the sessions that are not archived
+/// and have a session file, the newest first, at most [`MAX_FILES`]. The server asks for more
+/// rows than that, because a session without a file is left out. `cut` is `true` when more
+/// sessions can exist.
 async fn workspace_files(
     st: &AppState,
     workspace: &db::Workspace,
-    skip: Option<&str>,
 ) -> ApiResult<(Vec<SearchFile>, bool)> {
-    let rows = st
-        .db
-        .list_linked_sessions(&workspace.id, (MAX_FILES + 2) as i64)
-        .await?;
-    let mut files: Vec<SearchFile> = rows
-        .iter()
-        .filter(|r| Some(r.session.id.as_str()) != skip)
-        .filter_map(|r| file_of(&r.session))
-        .collect();
-    let cut = files.len() > MAX_FILES;
+    let limit = (MAX_FILES * 4) as i64;
+    let rows = st.db.list_linked_sessions(&workspace.id, limit).await?;
+    let mut files: Vec<SearchFile> = rows.iter().filter_map(|r| file_of(&r.session)).collect();
+    let cut = files.len() > MAX_FILES || rows.len() as i64 >= limit;
     files.truncate(MAX_FILES);
     Ok((files, cut))
+}
+
+/// The sessions of the own workspace that a search covers: the readable set of the asking
+/// session (design.md section 9.2.3), archived threads too. A hit must be a thread that
+/// `read_thread` can open, so the own search never goes beyond this set.
+async fn own_files(st: &AppState, sender: &db::Session) -> ApiResult<Vec<SearchFile>> {
+    Ok(super::links::readable_threads(st, sender)
+        .await?
+        .into_iter()
+        .filter_map(|info| {
+            Some(SearchFile {
+                thread_id: info.id,
+                title: info.title,
+                file: info.session_file?,
+            })
+        })
+        .collect())
 }
 
 /// The thread that a search names: an id, or `parent`. Returns the row and its workspace.
@@ -388,9 +400,9 @@ async fn named_thread(
         .await?
         .ok_or_else(|| ApiErr::not_found("thread"))?;
     if row.workspace_id == own.id {
-        // The own workspace: a thread that is not archived, or one that the readable set has.
+        // The own workspace: only a thread that `read_thread` can open (the readable set).
         let in_set = readable.iter().any(|t| t.id.to_string() == row.id);
-        if row.archived_at.is_some() && !in_set {
+        if !in_set {
             return Err(ApiErr::forbidden(
                 "this session cannot read that thread; use read_thread with no thread to list the threads it can read",
             ));
@@ -600,6 +612,8 @@ pub(crate) async fn search_threads(
             "the query is longer than {QUERY_MAX_CHARS} characters"
         )));
     }
+    // The same parser as the runner: a bad query fails also when no file is searched.
+    perry_runner::thread_search::parse_query(&query).map_err(ApiErr::bad_request)?;
     let limit = limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
     let sender = sender_of(st, runner_workspace, session_id).await?;
     let own = st
@@ -621,39 +635,23 @@ pub(crate) async fn search_threads(
     if !st.linked_read.admit(&sender.id) {
         return Err(rate_limited());
     }
-    // The files of a workspace that the user may view. A workspace without the right is
-    // skipped in `search_scope`, so the database is not asked for its sessions.
+    // The files of a workspace that the user may view. A workspace without the right is skipped
+    // in `search_scope`, so the database is not asked for its sessions.
     if thread.is_none() {
         for scope in &mut scopes {
-            if st
+            if !st
                 .db
                 .can(&user.id, Action::View, Some(&scope.workspace.id))
                 .await?
             {
-                let skip = scope.own.then_some(sender.id.as_str());
-                let (files, cut) = workspace_files(st, &scope.workspace, skip).await?;
+                continue;
+            }
+            if scope.own {
+                scope.files = own_files(st, &sender).await?;
+            } else {
+                let (files, cut) = workspace_files(st, &scope.workspace).await?;
                 scope.files = files;
                 scope.cut = cut;
-                if scope.own {
-                    // The archived threads that the own readable set has are searched too.
-                    let known: std::collections::HashSet<String> = scope
-                        .files
-                        .iter()
-                        .map(|f| f.thread_id.to_string())
-                        .collect();
-                    for info in super::links::readable_threads(st, &sender).await? {
-                        if info.archived
-                            && !known.contains(&info.id.to_string())
-                            && let Some(file) = info.session_file
-                        {
-                            scope.files.push(SearchFile {
-                                thread_id: info.id,
-                                title: info.title,
-                                file,
-                            });
-                        }
-                    }
-                }
             }
         }
     }

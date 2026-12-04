@@ -267,6 +267,20 @@ impl H {
             .count()
     }
 
+    /// The user links `target` for the prompt of `session`: the target joins the readable set of
+    /// the session. `who` becomes the user of the last prompt.
+    async fn link_thread(&self, who: &str, session: &str, target: &str) {
+        let (st, v) = self
+            .call(
+                who,
+                Method::POST,
+                &format!("/sessions/{session}/prompt"),
+                Some(json!({"text": "see", "behavior": "prompt", "links": [target]})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+
     async fn archive(&self, who: &str, session: &str) {
         let (st, v) = self
             .call(
@@ -700,6 +714,7 @@ async fn a_search_joins_the_hits_of_both_workspaces_newest_first() {
     h.link().await;
     let sender = h.session(&h.owner, &h.project_a).await;
     let own = h.session(&h.owner, &h.project_a).await;
+    h.link_thread(&h.owner, &sender, &own).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     let sender_file = h.file(&sender, "sender").await;
     let own_file = h.file(&own, "own").await;
@@ -755,6 +770,7 @@ async fn the_scope_is_all_workspaces_one_workspace_or_one_thread() {
     h.link().await;
     let sender = h.session(&h.owner, &h.project_a).await;
     let own = h.session(&h.owner, &h.project_a).await;
+    h.link_thread(&h.owner, &sender, &own).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
@@ -903,23 +919,49 @@ async fn archived_sessions_and_unlinked_workspaces_are_not_searched() {
 }
 
 #[tokio::test]
-async fn an_own_archived_thread_that_nobody_links_is_not_searched() {
+async fn the_own_search_covers_the_readable_set_only_so_each_hit_can_be_read() {
     let h = H::new().await;
     let sender = h.session(&h.owner, &h.project_a).await;
-    let stranger_archived = h.session(&h.owner, &h.project_a).await;
-    h.file(&stranger_archived, "archived").await;
-    h.archive(&h.owner, &stranger_archived).await;
-    // An archived session that nobody links is not searched, and cannot be named.
+    let plain = h.session(&h.owner, &h.project_a).await;
+    let linked = h.session(&h.owner, &h.project_a).await;
+    let archived_linked = h.session(&h.owner, &h.project_a).await;
+    let archived_plain = h.session(&h.owner, &h.project_a).await;
+    h.file(&plain, "plain").await;
+    let linked_file = h.file(&linked, "linked").await;
+    let archived_file = h.file(&archived_linked, "archived-linked").await;
+    h.file(&archived_plain, "archived-plain").await;
+    h.link_thread(&h.owner, &sender, &linked).await;
+    h.link_thread(&h.owner, &sender, &archived_linked).await;
+    h.archive(&h.owner, &archived_linked).await;
+    h.archive(&h.owner, &archived_plain).await;
     let _ = found(h.search(&h.a, &sender, "x", None, None, None).await);
-    assert!(h.search_calls().is_empty());
+    let calls = h.search_calls();
+    assert_eq!(calls.len(), 1);
+    let mut files = calls[0].1.clone();
+    files.sort();
+    let mut expected = vec![linked_file, archived_file];
+    expected.sort();
     assert_eq!(
-        error_of(
-            h.search(&h.a, &sender, "x", None, Some(&stranger_archived), None)
-                .await
-        )
-        .0,
-        "forbidden"
+        files, expected,
+        "a session that the user did not link is not searched"
     );
+    // A thread can be named only when it is in the set, as for a read.
+    for (name, ok) in [
+        (&linked, true),
+        (&archived_linked, true),
+        (&plain, false),
+        (&archived_plain, false),
+    ] {
+        let answer = h.search(&h.a, &sender, "x", None, Some(name), None).await;
+        assert_eq!(
+            !matches!(answer, RunnerResponse::Error { .. }),
+            ok,
+            "{name}"
+        );
+        if !ok {
+            assert_eq!(error_of(answer).0, "forbidden");
+        }
+    }
 }
 
 #[tokio::test]
@@ -929,6 +971,7 @@ async fn a_workspace_without_the_view_right_is_skipped_with_a_note() {
     // A session that ann made: ann can view A, not B.
     let sender = h.session(&h.ann, &h.project_a).await;
     let own = h.session(&h.owner, &h.project_a).await;
+    h.link_thread(&h.ann, &sender, &own).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
@@ -968,6 +1011,7 @@ async fn a_slow_or_old_runner_gives_a_note_and_the_other_hits_stay() {
     h.link().await;
     let sender = h.session(&h.owner, &h.project_a).await;
     let own = h.session(&h.owner, &h.project_a).await;
+    h.link_thread(&h.owner, &sender, &own).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
@@ -995,6 +1039,7 @@ async fn a_slow_or_old_runner_gives_a_note_and_the_other_hits_stay() {
     h.state.linked_read.set_timeout(Duration::from_millis(100));
     let sender = h.session(&h.owner, &h.project_a).await;
     let own = h.session(&h.owner, &h.project_a).await;
+    h.link_thread(&h.owner, &sender, &own).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
@@ -1067,20 +1112,34 @@ async fn a_bad_query_is_refused() {
         error_of(h.search(&h.a, &sender, &long, None, None, None).await).0,
         "invalid_request"
     );
-    // The runner refuses a query that the server accepts (an open quote): the model sees it.
-    let own = h.session(&h.owner, &h.project_a).await;
-    h.file(&own, "own").await;
-    h.runner.fail_thread_files(
-        h.wid(&h.a),
-        RunnerError::Rejected {
-            code: "invalid_input".into(),
-            message: "the query has a double quote that is not closed".into(),
-        },
-    );
+    // The server uses the parser of the runner: an open quote fails, also when no file is searched
+    // (the linked workspace has no session).
     let (code, message) = error_of(
-        h.search(&h.a, &sender, "\"open", Some("own"), None, None)
+        h.search(&h.a, &sender, "\"open", Some("fabrum"), None, None)
             .await,
     );
     assert_eq!(code, "invalid_request");
     assert!(message.contains("double quote"), "{message}");
+    assert_eq!(
+        error_of(h.search(&h.a, &sender, "\"\"", None, None, None).await).0,
+        "invalid_request"
+    );
+    assert!(h.search_calls().is_empty());
+    // A runner that refuses a query that the server accepts: the model sees the reason.
+    let own = h.session(&h.owner, &h.project_a).await;
+    h.file(&own, "own").await;
+    h.link_thread(&h.owner, &sender, &own).await;
+    h.runner.fail_thread_files(
+        h.wid(&h.a),
+        RunnerError::Rejected {
+            code: "invalid_input".into(),
+            message: "the runner does not like it".into(),
+        },
+    );
+    let (code, message) = error_of(
+        h.search(&h.a, &sender, "word", Some("own"), None, None)
+            .await,
+    );
+    assert_eq!(code, "invalid_request");
+    assert!(message.contains("does not like"), "{message}");
 }

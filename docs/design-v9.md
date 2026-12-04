@@ -168,12 +168,13 @@ Read:
 Search:
 
 - The scope without `workspace` and `thread` is the own workspace and each linked workspace that is not archived. `workspace` takes `own`, an id, a slug or a name (no case). A name that matches no workspace in scope gives 404.
-- `thread` takes an id or `parent`. A thread of the own workspace must not be archived, or must be in the readable set. A thread of a linked workspace must not be archived (409), and the link must exist (403). The user needs `View` there (403). If `workspace` is also set, it must name the workspace of the thread (400).
-- A workspace search covers the sessions that are not archived, the newest 300 by last activity, and each session that has a session file. A note says when there are more. The own search adds the archived sessions of the own readable set.
-- The own search leaves out the asking session. Its transcript has the query itself, and the model knows the rest.
+- `thread` takes an id or `parent`. A thread of the own workspace must be in the readable set of the asking session (403 otherwise). A thread of a linked workspace must not be archived (409), and the link must exist (403). The user needs `View` there (403). If `workspace` is also set, it must name the workspace of the thread (400).
+- The own search covers the readable set of the asking session (`docs/design.md` section 9.2.3: the parent chain, the children, the linked threads and the parents of linked side chats), archived threads too. Reason: each hit must be a thread that `read_thread` can open, and the model cannot widen the set. So the own search finds nothing in a session that has no parent, no child and no link. Open decision for the user: to search all sessions of the own workspace, `read_thread` must also read them (a change of the rule of the readable set).
+- The search of a linked workspace covers the sessions that are not archived and have a session file, the newest by last activity, at most 300. The server reads up to 1200 rows to find them. A note says when more sessions can exist.
+- The asking session is never in its own search: it is not in its own readable set.
 - The user who has no `View` right in a linked workspace gets a note with the code `forbidden` for that workspace, and the runner of it is not asked.
-- The server sends one request to the runner of each workspace at the same time and waits 5 seconds for each. The runner stops after 3.5 seconds and sets `incomplete`. Notes: `timeout`, `unsupported`, `incomplete`, `failed` and `forbidden`. The hits of the other workspaces stay.
-- A query has at most 500 characters and 16 terms. An open quote and an empty query give 400. The runner makes the decision, so one parser is the rule.
+- The server sends one request to the runner of each workspace at the same time and waits 5 seconds for each. The runner stops after 3.5 seconds, also in the middle of a large file, and sets `incomplete`. Notes: `timeout`, `unsupported`, `incomplete`, `failed` and `forbidden`. The hits of the other workspaces stay.
+- A query has at most 500 characters and 16 terms. An open quote and an empty query give 400. The server checks the query with the parser of the runner (`thread_search::parse_query`) before it asks any runner, so a bad query fails also when no file is searched.
 - A word is a text in an item, also inside a longer word. A phrase must be in the item in this order. Both go through the same fold: decompose (NFD), drop the combining marks, lower case, and one space for each run of white space.
 - The runner searches the items that `read_thread` shows, so a position is the position of the read mode (`side_chat::items_of`). A custom message, a thinking block and an image are not items. A read with `before` = position + 1 and `limit` 1 gives the item of the hit.
 - A hit has a snippet of at most 300 characters from the original text, with `...` at a cut side. Hits are sorted by time, newest first. A hit without a time comes last. Ties go by thread id and then by the higher position.
@@ -181,7 +182,7 @@ Search:
 Limits:
 
 - The rate limit is in the memory of the server: a sliding window of 60 seconds with at most 30 calls for each asking session. A read of a linked thread and each search count, after the other checks pass. A restart of the server clears the counts. The server test sets the 5 seconds with `AppState::linked_read.set_timeout`.
-- The own workspace search goes through the server and the runner of the own workspace in the same way. So an old runner of the own workspace also gives a note.
+- The own search goes through the server and the runner of the own workspace in the same way. So an old runner of the own workspace also gives a note.
 
 ## 10. Thread links across workspaces (WI-147, WI-148)
 
