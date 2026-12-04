@@ -66,6 +66,7 @@ WI-141 decided that an extension cannot read the pi catalog. Check this again wi
 - Checks: Linux (11 steps) and Windows (10 steps) passed on the merge commit; macOS passed on the branch (the same code); `node --test` now uses `--test-reporter=tap` (`859b119e`), checked on Windows (Node 24) and macOS.
 
 - Later live finding (dev.12): the user added models to the proxy. The model list (a short pi process) showed them at once, but `set_model` in a running session failed with 409 `agent_rejected` "Model not found: cpa/claude-opus-5-5": the session pi registered the provider at its start, and pi does not call `refreshModels` for an RPC `set_model`. Fix (orchestrator): when `set_model` fails with "Model not found", the runner marks that session stale (`SessionSupervisor::mark_config_stale`) and sends the command one more time; an idle process restarts first and discovers the models again. Test: `set_model_restarts_an_idle_process_that_does_not_know_the_model` (it fails without the fix).
+- The user confirmed on dev.13: selecting the new proxy model works.
 
 ## Follow-ups
 
