@@ -93,7 +93,7 @@ fn kind_of(row: &db::Session) -> &'static str {
     }
 }
 
-fn info(row: &db::Session, relation: &str) -> ThreadInfo {
+pub(crate) fn info(row: &db::Session, relation: &str) -> ThreadInfo {
     ThreadInfo {
         id: mapping::id(&row.id).expect("session ids are valid"),
         title: row.title.clone(),

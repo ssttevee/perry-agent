@@ -2150,6 +2150,36 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn read_thread_file(
+        &self,
+        workspace: WorkspaceId,
+        file: String,
+        status: String,
+        before: Option<usize>,
+        limit: Option<usize>,
+        max_chars_per_item: Option<usize>,
+    ) -> Result<serde_json::Value, RunnerError> {
+        self.client(workspace)
+            .await?
+            .read_thread_file(file, status, before, limit, max_chars_per_item)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn search_thread_files(
+        &self,
+        workspace: WorkspaceId,
+        query: String,
+        files: Vec<perry_protocol::runner::SearchFile>,
+        limit: u32,
+    ) -> Result<(Vec<perry_protocol::runner::ThreadFileHit>, bool), RunnerError> {
+        self.client(workspace)
+            .await?
+            .search_thread_files(query, files, limit)
+            .await
+            .map_err(map_err)
+    }
+
     async fn fork_session(
         &self,
         workspace: WorkspaceId,

@@ -33,6 +33,7 @@ mod files;
 mod fork;
 mod hub;
 mod imports;
+mod linked_read;
 pub(crate) mod links;
 pub(crate) mod mapping;
 mod marks;
@@ -64,6 +65,7 @@ use axum::routing::{get, post};
 pub use error::{ApiErr, ApiResult};
 pub use executor_conn::router as executor_router;
 pub use hub::HubLimits;
+pub use linked_read::LinkedReadState;
 pub use runner::{RunnerClient, RunnerError, RunnerEvent, RunnerRequestHandler, UnavailableRunner};
 pub use state::{ApiConfig, AppState, NoopHooks, StateInner, WorkspaceHooks};
 

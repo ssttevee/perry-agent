@@ -87,6 +87,20 @@ pub enum Call {
         workspace: WorkspaceId,
         session: SessionId,
     },
+    ReadThreadFile {
+        workspace: WorkspaceId,
+        file: String,
+        status: String,
+        before: Option<usize>,
+        limit: Option<usize>,
+        max_chars_per_item: Option<usize>,
+    },
+    SearchThreadFiles {
+        workspace: WorkspaceId,
+        query: String,
+        files: Vec<perry_protocol::runner::SearchFile>,
+        limit: u32,
+    },
     ForkSession {
         workspace: WorkspaceId,
         request: super::runner::ForkSession,
@@ -145,8 +159,19 @@ pub enum Call {
     },
 }
 
+/// What the fake answers to `read_thread_file` and `search_thread_files` of one workspace.
+#[derive(Default, Clone)]
+struct ThreadFilesScript {
+    page: Option<Value>,
+    hits: Vec<perry_protocol::runner::ThreadFileHit>,
+    incomplete: bool,
+    error: Option<RunnerError>,
+    delay: Option<std::time::Duration>,
+}
+
 #[derive(Default)]
 struct Inner {
+    thread_files: HashMap<WorkspaceId, ThreadFilesScript>,
     calls: Vec<Call>,
     unavailable: bool,
     resync: Option<ResyncOutcome>,
@@ -406,6 +431,37 @@ impl FakeRunner {
     /// Set the HTML that `read_export` returns. The default answer is a rejected `not_found`.
     pub fn set_export(&self, html: &str) {
         self.lock().export_reply = Some(html.to_owned());
+    }
+
+    /// Set the page that `read_thread_file` returns for a workspace. The default answer is
+    /// `not_found`.
+    pub fn set_thread_file_page(&self, workspace: WorkspaceId, page: Value) {
+        self.lock().thread_files.entry(workspace).or_default().page = Some(page);
+    }
+
+    /// Set the hits that `search_thread_files` returns for a workspace, and whether the runner
+    /// says that it stopped early.
+    pub fn set_thread_file_hits(
+        &self,
+        workspace: WorkspaceId,
+        hits: Vec<perry_protocol::runner::ThreadFileHit>,
+        incomplete: bool,
+    ) {
+        let mut inner = self.lock();
+        let script = inner.thread_files.entry(workspace).or_default();
+        script.hits = hits;
+        script.incomplete = incomplete;
+    }
+
+    /// Make all `read_thread_file` and `search_thread_files` calls of a workspace fail (for
+    /// example with `Rejected` `unsupported`, as an old runner does).
+    pub fn fail_thread_files(&self, workspace: WorkspaceId, error: RunnerError) {
+        self.lock().thread_files.entry(workspace).or_default().error = Some(error);
+    }
+
+    /// Make all `read_thread_file` and `search_thread_files` calls of a workspace wait first.
+    pub fn delay_thread_files(&self, workspace: WorkspaceId, delay: std::time::Duration) {
+        self.lock().thread_files.entry(workspace).or_default().delay = Some(delay);
     }
 
     /// Make the next `reload_session` call fail.
@@ -862,6 +918,59 @@ impl RunnerClient for FakeRunner {
                 code: "not_found".to_owned(),
                 message: "the session has no export".to_owned(),
             })
+    }
+
+    async fn read_thread_file(
+        &self,
+        workspace: WorkspaceId,
+        file: String,
+        status: String,
+        before: Option<usize>,
+        limit: Option<usize>,
+        max_chars_per_item: Option<usize>,
+    ) -> Result<Value, RunnerError> {
+        self.record(Call::ReadThreadFile {
+            workspace,
+            file,
+            status,
+            before,
+            limit,
+            max_chars_per_item,
+        })?;
+        let script = self.lock().thread_files.get(&workspace).cloned().unwrap_or_default();
+        if let Some(delay) = script.delay {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(err) = script.error {
+            return Err(err);
+        }
+        script.page.ok_or_else(|| RunnerError::Rejected {
+            code: "not_found".to_owned(),
+            message: "the session file is missing".to_owned(),
+        })
+    }
+
+    async fn search_thread_files(
+        &self,
+        workspace: WorkspaceId,
+        query: String,
+        files: Vec<perry_protocol::runner::SearchFile>,
+        limit: u32,
+    ) -> Result<(Vec<perry_protocol::runner::ThreadFileHit>, bool), RunnerError> {
+        self.record(Call::SearchThreadFiles {
+            workspace,
+            query,
+            files,
+            limit,
+        })?;
+        let script = self.lock().thread_files.get(&workspace).cloned().unwrap_or_default();
+        if let Some(delay) = script.delay {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(err) = script.error {
+            return Err(err);
+        }
+        Ok((script.hits, script.incomplete))
     }
 
     async fn fork_session(
