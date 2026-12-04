@@ -97,10 +97,31 @@ test("a refused message is an error result with the reason", async () => {
 test("bad input fails before any call", async () => {
   const { s, calls, url } = await server(() => [200, {}]);
   assert.equal((await messageSession(cfg(url), { text: "x" })).isError, true);
+  assert.equal((await messageSession(cfg(url), { session: "s", project: "p", text: "x" })).isError, true);
+  assert.equal((await messageSession(cfg(url), { session: "s", title: "t", text: "x" })).isError, true);
+  assert.equal((await messageSession(cfg(url), { project: "p", text: " " })).isError, true);
   assert.equal((await messageSession(cfg(url), { session: "s", text: "  " })).isError, true);
   assert.equal((await messageSession(cfg(url), { session: "s", text: "x", mode: "now" })).isError, true);
   s.close();
   assert.equal(calls.length, 0);
+});
+
+test("a project without a session starts a new session and the answer has its id", async () => {
+  const { s, calls, url } = await server(() => [200, { delivered: true, status: "idle", session: "new-1" }]);
+  const result = await messageSession(cfg(url), { project: " ui ", workspace: "fabrum", title: " Fix ", text: "please fix" });
+  s.close();
+  assert.deepEqual(calls[0].body, { text: "please fix", project: "ui", workspace: "fabrum", title: "Fix" });
+  assert.equal(result.isError, undefined);
+  assert.match(result.content[0].text, /New session started: new-1/);
+  assert.deepEqual(result.details, { delivered: true, session: "new-1", status: "idle" });
+});
+
+test("an answer of a start without a session id is an error that names the update", async () => {
+  const { s, url } = await server(() => [200, { delivered: true, status: "idle" }]);
+  const result = await messageSession(cfg(url), { project: "ui", text: "x" });
+  s.close();
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /Update the server/);
 });
 
 test("a server that is down is an error result", async () => {
