@@ -56,3 +56,4 @@ Check on macOS: run with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEB
 - The node discovery process of the pi extensions (`extensions.rs`) does not get the settings. Add them when a provider needs a variable there.
 - A runner or executor that is offline gets the map only at the next connect or command. A visible "pending" state per target is not built.
 - The `PUT` of a level replaces the whole list. A client that needs a single-variable change must read first. A `PATCH` route can follow when a client needs it.
+- Merge of `main` (WI-150): the WI-149 `env_settings.rs` is the one shared file (see `docs/design-v9.md` section 11.8). The settings pages can listen to `Change::EnvSettings` to reload when another user changes a level.
