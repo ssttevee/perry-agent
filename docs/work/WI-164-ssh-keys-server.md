@@ -55,6 +55,10 @@ Not done / not tested:
 - The git operations of the runner itself (for example the clone of a project with an SSH URL) do not use the agent.
 - `unlock_ttl` is one setting for the instance. No setting for each workspace.
 
+### Orchestrator checks after the merge
+
+- `main` at `346c5e32`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch. A real `git ls-remote` over SSH in a built image is still open.
+
 ## Follow-ups
 
 - WI-165: the clients. Use the routes of design-v11 3.1.1 and the `password` flag and the answer of 3.3.
