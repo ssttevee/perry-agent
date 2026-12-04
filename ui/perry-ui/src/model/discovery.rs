@@ -23,8 +23,35 @@ use super::providers::{KeyChoice, ModelForm, ProviderForm};
 use serde_json::{Map, Value, json};
 
 /// The ids that are clearly not chat models. A new provider starts with these patterns.
-pub const DEFAULT_EXCLUDE: [&str; 5] =
+pub const DEFAULT_EXCLUDE: [&str; 9] = [
+    "*embed*",
+    "*tts*",
+    "*whisper*",
+    "*dall-e*",
+    "*moderation*",
+    "*image*",
+    "*realtime*",
+    "*audio*",
+    "*transcribe*",
+];
+
+/// The default list of WI-141. Older files hold it, and the extension still counts it as the
+/// default (the extension then uses `DEFAULT_EXCLUDE`).
+const OLD_DEFAULT_EXCLUDE: [&str; 5] =
     ["*embed*", "*tts*", "*whisper*", "*dall-e*", "*moderation*"];
+
+fn same_patterns(list: &[String], default: &[&str]) -> bool {
+    let mut a: Vec<String> = list.iter().map(|x| x.to_lowercase()).collect();
+    let mut b: Vec<String> = default.iter().map(|x| x.to_lowercase()).collect();
+    a.sort();
+    b.sort();
+    a == b
+}
+
+/// Is the list one of the two default lists, and not a choice of the user?
+pub fn is_default_exclude(list: &[String]) -> bool {
+    same_patterns(list, &DEFAULT_EXCLUDE) || same_patterns(list, &OLD_DEFAULT_EXCLUDE)
+}
 
 /// The default text of the exclude input.
 pub fn default_exclude_text() -> String {
@@ -69,14 +96,24 @@ pub fn glob_match(pattern: &str, id: &str) -> bool {
     go(&p, &s)
 }
 
-/// The ids that a provider shows: all includes, then the excludes.
+/// The ids that a provider shows: all includes, then the excludes. With a default exclude list,
+/// an include pattern without `*` and `?` (one id) keeps its id. The extension also leaves out
+/// the ids that the pi catalog knows only as image models. The page does not see the catalog.
 pub fn filter_ids(ids: &[String], settings: &DiscoverySettings) -> Vec<String> {
     let include = parse_patterns(&settings.include);
-    let exclude = parse_patterns(&settings.exclude);
+    let mut exclude = parse_patterns(&settings.exclude);
+    let default = is_default_exclude(&exclude);
+    if default {
+        exclude = DEFAULT_EXCLUDE.iter().map(|x| (*x).to_owned()).collect();
+    }
     ids.iter()
         .filter(|id| {
             (include.is_empty() || include.iter().any(|p| glob_match(p, id)))
-                && !exclude.iter().any(|p| glob_match(p, id))
+                && (!exclude.iter().any(|p| glob_match(p, id))
+                    || (default
+                        && include
+                            .iter()
+                            .any(|p| !p.contains(['*', '?']) && glob_match(p, id))))
         })
         .cloned()
         .collect()
@@ -529,6 +566,50 @@ mod tests {
             ..DiscoverySettings::default()
         };
         assert_eq!(filter_ids(&ids, &only), vec!["gpt-4o"]);
+    }
+
+    #[test]
+    fn the_default_list_has_the_new_patterns_and_an_exact_include_wins() {
+        let ids: Vec<String> = [
+            "gpt-4o",
+            "gpt-image-2",
+            "x-realtime",
+            "x-audio",
+            "a-transcribe",
+            "llama",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let defaults = DiscoverySettings {
+            exclude: default_exclude_text(),
+            ..DiscoverySettings::default()
+        };
+        assert_eq!(filter_ids(&ids, &defaults), vec!["gpt-4o", "llama"]);
+        // The default list of the previous version counts as the default list.
+        let old = DiscoverySettings {
+            exclude: "*embed*, *tts*, *whisper*, *dall-e*, *moderation*".to_owned(),
+            ..DiscoverySettings::default()
+        };
+        assert!(is_default_exclude(&parse_patterns(&old.exclude)));
+        assert_eq!(filter_ids(&ids, &old), vec!["gpt-4o", "llama"]);
+        // An exact id in Include stays. A pattern with `*` does not bring the image ids back.
+        let exact = DiscoverySettings {
+            include: "gpt-image-2, llama".to_owned(),
+            ..defaults.clone()
+        };
+        assert_eq!(filter_ids(&ids, &exact), vec!["gpt-image-2", "llama"]);
+        let wild = DiscoverySettings {
+            include: "gpt-*".to_owned(),
+            ..defaults
+        };
+        assert_eq!(filter_ids(&ids, &wild), vec!["gpt-4o"]);
+        // A list of the user is the only rule.
+        let mine = DiscoverySettings {
+            include: "gpt-image-2".to_owned(),
+            exclude: "*image*".to_owned(),
+            ..DiscoverySettings::default()
+        };
+        assert!(filter_ids(&ids, &mine).is_empty());
     }
 
     #[test]

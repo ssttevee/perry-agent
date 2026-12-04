@@ -922,7 +922,17 @@ async fn the_mode_of_a_new_provider_can_change_and_the_default_filter_is_set(
     let saved = disc_file(&env, "workspace");
     assert_eq!(
         saved["providers"]["llm"]["exclude"],
-        json!(["*embed*", "*tts*", "*whisper*", "*dall-e*", "*moderation*"])
+        json!([
+            "*embed*",
+            "*tts*",
+            "*whisper*",
+            "*dall-e*",
+            "*moderation*",
+            "*image*",
+            "*realtime*",
+            "*audio*",
+            "*transcribe*"
+        ])
     );
     assert_eq!(
         file(&env, "workspace")["providers"]
