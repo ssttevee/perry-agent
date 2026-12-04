@@ -169,7 +169,10 @@ mod tests {
     #[test]
     fn paths_that_differ_in_case_are_one_path() {
         let m = merge(&[file(".Gitconfig", "i")], &[file(".gitconfig", "w")]);
-        assert_eq!(pairs(&m), vec![(".gitconfig", "w", DotfileSource::Workspace)]);
+        assert_eq!(
+            pairs(&m),
+            vec![(".gitconfig", "w", DotfileSource::Workspace)]
+        );
         let m = merge(&[file(".Gitconfig", "i")], &[unset(".GITCONFIG")]);
         assert!(m.effective.is_empty());
     }
@@ -178,7 +181,10 @@ mod tests {
     fn the_effective_set_is_checked() {
         let m = merge(&[file(".ssh", "x")], &[file(".ssh/config", "y")]);
         assert!(m.check().is_err());
-        let m = merge(&[file(".ssh", "x")], &[unset(".ssh"), file(".ssh/config", "y")]);
+        let m = merge(
+            &[file(".ssh", "x")],
+            &[unset(".ssh"), file(".ssh/config", "y")],
+        );
         assert!(m.check().is_ok());
         assert_eq!(m.to_entries().len(), 1);
     }

@@ -339,9 +339,7 @@ async fn revisions_and_conditions() {
     let r = h.get(&t.admin, "/config/global/dotfiles").await;
     assert_eq!(r.body["items"].as_array().unwrap().len(), 1);
     assert_eq!(h.get(&t.admin, &path).await.body["content"], "b");
-    let r = h
-        .call(Some(&t.admin), Method::DELETE, &path, None)
-        .await;
+    let r = h.call(Some(&t.admin), Method::DELETE, &path, None).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
     assert_eq!(r.sync.as_deref(), Some("ok"));
     assert_eq!(h.get(&t.admin, &path).await.status, StatusCode::NOT_FOUND);
@@ -415,9 +413,13 @@ async fn path_and_content_rules() {
     }
     // `.ssh/known_hosts` is allowed: the runner merges it.
     assert_eq!(
-        h.put(&t.admin, &gpath(".ssh/known_hosts"), json!({"content": "x"}))
-            .await
-            .status,
+        h.put(
+            &t.admin,
+            &gpath(".ssh/known_hosts"),
+            json!({"content": "x"})
+        )
+        .await
+        .status,
         StatusCode::OK
     );
 }
@@ -494,9 +496,12 @@ async fn a_file_cannot_be_the_folder_of_another_file() {
 async fn the_workspace_view_and_the_push() {
     let t = team().await;
     let h = &t.h;
-    h.put(&t.admin, &gpath(".a"), json!({"content": "ia"})).await;
-    h.put(&t.admin, &gpath(".b"), json!({"content": "ib"})).await;
-    h.put(&t.admin, &gpath(".c"), json!({"content": "ic"})).await;
+    h.put(&t.admin, &gpath(".a"), json!({"content": "ia"}))
+        .await;
+    h.put(&t.admin, &gpath(".b"), json!({"content": "ib"}))
+        .await;
+    h.put(&t.admin, &gpath(".c"), json!({"content": "ic"}))
+        .await;
     let ws: WorkspaceId = t.ws.parse().unwrap();
     // The instance change pushed the (empty) workspace state.
     let (last_ws, files) = h.pushes().pop().unwrap();
@@ -506,7 +511,9 @@ async fn the_workspace_view_and_the_push() {
         .await;
     h.put(&t.owner, &wpath(&t.ws, ".c"), json!({"unset": true}))
         .await;
-    let r = h.put(&t.owner, &wpath(&t.ws, ".d"), json!({"content": ""})).await;
+    let r = h
+        .put(&t.owner, &wpath(&t.ws, ".d"), json!({"content": ""}))
+        .await;
     assert_eq!(r.body["content"], "", "an empty file keeps its content");
     let (_, files) = h.pushes().pop().unwrap();
     assert_eq!(
@@ -517,18 +524,15 @@ async fn the_workspace_view_and_the_push() {
             (".d".to_owned(), String::new()),
         ]
     );
-    let r = h.get(&t.owner, &format!("/workspaces/{}/dotfiles", t.ws)).await;
+    let r = h
+        .get(&t.owner, &format!("/workspaces/{}/dotfiles", t.ws))
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let eff: Vec<_> = r.body["effective"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| {
-            (
-                f["path"].as_str().unwrap(),
-                f["source"].as_str().unwrap(),
-            )
-        })
+        .map(|f| (f["path"].as_str().unwrap(), f["source"].as_str().unwrap()))
         .collect();
     assert_eq!(
         eff,
@@ -541,13 +545,8 @@ async fn the_workspace_view_and_the_push() {
     assert_eq!(unset["unset"], true);
     assert!(unset.get("content").is_none());
     // Delete of the unset entry shows the instance file again, and pushes.
-    h.call(
-        Some(&t.owner),
-        Method::DELETE,
-        &wpath(&t.ws, ".c"),
-        None,
-    )
-    .await;
+    h.call(Some(&t.owner), Method::DELETE, &wpath(&t.ws, ".c"), None)
+        .await;
     let (_, files) = h.pushes().pop().unwrap();
     assert!(files.iter().any(|(p, c)| p == ".c" && c == "ic"));
 }
@@ -556,10 +555,9 @@ async fn the_workspace_view_and_the_push() {
 async fn a_failed_push_is_reported_in_the_header_and_not_as_an_error() {
     let t = team().await;
     t.h.runner.set_unavailable(true);
-    let r = t
-        .h
-        .put(&t.admin, &gpath(".a"), json!({"content": "x"}))
-        .await;
+    let r =
+        t.h.put(&t.admin, &gpath(".a"), json!({"content": "x"}))
+            .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.sync.as_deref(), Some("pending"));
     // The change is stored.
@@ -569,9 +567,8 @@ async fn a_failed_push_is_reported_in_the_header_and_not_as_an_error() {
 #[tokio::test]
 async fn the_database_stores_secrets_free_text_and_the_user_of_the_change() {
     let t = team().await;
-    let r = t
-        .h
-        .put(&t.owner, &wpath(&t.ws, ".npmrc"), json!({"content": "k"}))
-        .await;
+    let r =
+        t.h.put(&t.owner, &wpath(&t.ws, ".npmrc"), json!({"content": "k"}))
+            .await;
     assert_eq!(r.body["updated_by"], t.owner.id.as_str());
 }

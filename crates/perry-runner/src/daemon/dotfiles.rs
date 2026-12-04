@@ -277,7 +277,8 @@ pub fn sync(
     }
     rules::check_set(files.iter().map(|f| f.path.as_str())).map_err(invalid)?;
 
-    std::fs::create_dir_all(home).map_err(|e| failed(format!("cannot make the home folder: {e}")))?;
+    std::fs::create_dir_all(home)
+        .map_err(|e| failed(format!("cannot make the home folder: {e}")))?;
     let mut manifest = load_manifest(ws_root);
     manifest.version = MANIFEST_VERSION;
     let mut problems: Vec<String> = Vec::new();
@@ -301,11 +302,7 @@ pub fn sync(
     for (f, _, hash) in &wanted {
         let plan = plan_one(home, &f.path, hash, manifest.files.get(&f.path));
         if matches!(plan, Plan::Write) {
-            manifest
-                .files
-                .entry(f.path.clone())
-                .or_default()
-                .pending = Some(hash.clone());
+            manifest.files.entry(f.path.clone()).or_default().pending = Some(hash.clone());
         }
         plans.push(plan);
     }
@@ -448,8 +445,11 @@ mod tests {
     #[test]
     fn it_writes_the_files_and_makes_the_folders() {
         let e = env();
-        e.sync(vec![f(".gitconfig", "[user]\n"), f(".config/x/y.toml", "a=1")])
-            .unwrap();
+        e.sync(vec![
+            f(".gitconfig", "[user]\n"),
+            f(".config/x/y.toml", "a=1"),
+        ])
+        .unwrap();
         assert_eq!(e.read(".gitconfig"), "[user]\n");
         assert_eq!(e.read(".config/x/y.toml"), "a=1");
         // An empty file is a file.
@@ -465,7 +465,13 @@ mod tests {
         let e = env();
         e.sync(vec![f(".ssh/config", "Host x"), f(".npmrc", "a")])
             .unwrap();
-        let mode = |p: &str| std::fs::metadata(e.home.join(p)).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &str| {
+            std::fs::metadata(e.home.join(p))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
         assert_eq!(mode(".ssh/config"), 0o600);
         assert_eq!(mode(".npmrc"), 0o644);
         assert_eq!(mode(".ssh"), 0o700);
@@ -488,7 +494,9 @@ mod tests {
     fn a_file_that_perry_did_not_write_is_not_replaced() {
         let e = env();
         std::fs::write(e.home.join(".gitconfig"), "mine").unwrap();
-        let err = e.sync(vec![f(".gitconfig", "x"), f(".other", "y")]).unwrap_err();
+        let err = e
+            .sync(vec![f(".gitconfig", "x"), f(".other", "y")])
+            .unwrap_err();
         assert_eq!(err.code, "dotfiles_failed");
         assert!(err.message.contains(".gitconfig"));
         assert_eq!(e.read(".gitconfig"), "mine");
@@ -499,8 +507,12 @@ mod tests {
         e.sync(vec![f(".same", "z"), f(".other", "y")]).unwrap();
         // The file that was in the way is gone: Perry writes it now.
         std::fs::remove_file(e.home.join(".gitconfig")).unwrap();
-        e.sync(vec![f(".same", "z"), f(".other", "y"), f(".gitconfig", "x")])
-            .unwrap();
+        e.sync(vec![
+            f(".same", "z"),
+            f(".other", "y"),
+            f(".gitconfig", "x"),
+        ])
+        .unwrap();
         assert_eq!(e.read(".gitconfig"), "x");
     }
 
@@ -537,7 +549,12 @@ mod tests {
         symlink(&target, e.home.join(".link")).unwrap();
         e.sync(vec![f(".link", "x")]).unwrap_err();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-        assert!(std::fs::symlink_metadata(e.home.join(".link")).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(e.home.join(".link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         // A link that Perry's file became is not removed through the link.
         e.sync(vec![f(".c", "1")]).unwrap();
         std::fs::remove_file(e.home.join(".c")).unwrap();
@@ -558,14 +575,22 @@ mod tests {
     #[test]
     fn a_set_with_a_bad_path_changes_nothing() {
         let e = env();
-        for bad in ["../x", "/etc/x", ".config/gh/hosts.yml", ".config/git-credentials", ".perry/x"] {
+        for bad in [
+            "../x",
+            "/etc/x",
+            ".config/gh/hosts.yml",
+            ".config/git-credentials",
+            ".perry/x",
+        ] {
             let err = e.sync(vec![f(".ok", "1"), f(bad, "x")]).unwrap_err();
             assert_eq!(err.code, "invalid_input", "{bad}");
             assert!(!e.exists(".ok"), "{bad}");
         }
         let err = e.sync(vec![f(".a", "1"), f(".a/b", "2")]).unwrap_err();
         assert_eq!(err.code, "invalid_input");
-        let many: Vec<_> = (0..=rules::MAX_FILES).map(|i| f(&format!(".f{i}"), "")).collect();
+        let many: Vec<_> = (0..=rules::MAX_FILES)
+            .map(|i| f(&format!(".f{i}"), ""))
+            .collect();
         assert_eq!(e.sync(many).unwrap_err().code, "invalid_input");
         let big = f(".big", &"a".repeat(rules::MAX_FILE_BYTES + 1));
         assert_eq!(e.sync(vec![big]).unwrap_err().code, "invalid_input");
@@ -626,16 +651,26 @@ mod tests {
         let e = env();
         let default = e.root.join("default_known_hosts");
         std::fs::write(&default, "github.com ssh-ed25519 AAAA").unwrap();
-        sync(&e.home, &e.root, Some(&default), vec![f(".ssh/known_hosts", "my.host ssh-ed25519 BBBB\n")])
-            .unwrap();
+        sync(
+            &e.home,
+            &e.root,
+            Some(&default),
+            vec![f(".ssh/known_hosts", "my.host ssh-ed25519 BBBB\n")],
+        )
+        .unwrap();
         assert_eq!(
             e.read(".ssh/known_hosts"),
             "github.com ssh-ed25519 AAAA\nmy.host ssh-ed25519 BBBB\n"
         );
         // No default file: only the dotfile.
         let e2 = env();
-        sync(&e2.home, &e2.root, Some(&e2.root.join("missing")), vec![f(".ssh/known_hosts", "x\n")])
-            .unwrap();
+        sync(
+            &e2.home,
+            &e2.root,
+            Some(&e2.root.join("missing")),
+            vec![f(".ssh/known_hosts", "x\n")],
+        )
+        .unwrap();
         assert_eq!(e2.read(".ssh/known_hosts"), "x\n");
         // No dotfile: Perry writes nothing (the default belongs to the image).
         let e3 = env();
@@ -646,7 +681,8 @@ mod tests {
     #[test]
     fn the_manifest_has_hashes_and_no_content() {
         let e = env();
-        e.sync(vec![f(".npmrc", "//registry:_authToken=secret-token")]).unwrap();
+        e.sync(vec![f(".npmrc", "//registry:_authToken=secret-token")])
+            .unwrap();
         let text = std::fs::read_to_string(e.root.join(MANIFEST)).unwrap();
         assert!(!text.contains("secret-token"));
         assert!(text.contains(&sha256(b"//registry:_authToken=secret-token")));

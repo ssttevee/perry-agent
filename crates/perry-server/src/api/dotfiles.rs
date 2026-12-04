@@ -96,12 +96,11 @@ fn body_content(req: &PutDotfileRequest, workspace_level: bool) -> ApiResult<Opt
     match (&req.content, req.unset) {
         (Some(_), true) => Err(ApiErr::bad_request("give content or unset, not both")),
         (None, false) => Err(ApiErr::bad_request("give content or unset")),
-        (None, true) if !workspace_level => Err(ApiErr::bad_request(
-            "the instance level has no unset entry",
-        )),
+        (None, true) if !workspace_level => {
+            Err(ApiErr::bad_request("the instance level has no unset entry"))
+        }
         (Some(text), false) => {
-            proto::check_content(text)
-                .map_err(|m| bad(proto::DOTFILE_ERROR_INVALID_CONTENT, m))?;
+            proto::check_content(text).map_err(|m| bad(proto::DOTFILE_ERROR_INVALID_CONTENT, m))?;
             Ok(Some(text.clone()))
         }
         (None, true) => Ok(None),
@@ -153,7 +152,13 @@ async fn put(
     }
     let row = st
         .db
-        .put_dotfile_if(ws_id.as_deref(), path, content.as_deref(), &user.user_id, when)
+        .put_dotfile_if(
+            ws_id.as_deref(),
+            path,
+            content.as_deref(),
+            &user.user_id,
+            when,
+        )
         .await?;
     drop(guard);
     let scope = if ws.is_some() {

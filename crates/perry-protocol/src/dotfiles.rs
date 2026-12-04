@@ -183,7 +183,10 @@ pub fn check_path(path: &str) -> Result<(), PathError> {
         if part.is_empty() || *part == "." || *part == ".." {
             return bad("a part of the path is empty, `.` or `..`");
         }
-        if part.chars().any(|c| c.is_control() || c == '\\' || c == ':') {
+        if part
+            .chars()
+            .any(|c| c.is_control() || c == '\\' || c == ':')
+        {
             return bad("a part of the path has a control character, `\\` or `:`");
         }
         if part.ends_with('.') || part.ends_with(' ') {

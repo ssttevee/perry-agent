@@ -1189,7 +1189,10 @@ async fn sync_dotfiles_over_the_wire() {
         content: content.to_owned(),
     };
     client
-        .sync_dotfiles(vec![file(".gitconfig", "[a]\n"), file(".ssh/config", "Host x")])
+        .sync_dotfiles(vec![
+            file(".gitconfig", "[a]\n"),
+            file(".ssh/config", "Host x"),
+        ])
         .await
         .unwrap();
     assert_eq!(

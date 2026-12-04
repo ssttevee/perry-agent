@@ -136,7 +136,8 @@ impl DaemonConfig {
         config.workspace_id = get("PERRY_WORKSPACE_ID");
         config.home_dir = get("HOME").map(PathBuf::from);
         config.known_hosts_default = Some(
-            get("PERRY_KNOWN_HOSTS_DEFAULT").map_or_else(|| DEFAULT_KNOWN_HOSTS.into(), PathBuf::from),
+            get("PERRY_KNOWN_HOSTS_DEFAULT")
+                .map_or_else(|| DEFAULT_KNOWN_HOSTS.into(), PathBuf::from),
         );
         if let Some(v) = get("PERRY_PI_BIN") {
             config.pi_bin = v.into();

@@ -34,6 +34,7 @@ mod extract;
 pub mod fake;
 mod files;
 mod fork;
+mod git_author;
 mod hub;
 mod imports;
 mod linked_read;

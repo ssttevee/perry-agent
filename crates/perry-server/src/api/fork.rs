@@ -143,7 +143,7 @@ pub async fn fork(
                 parent_pi_session_file: parent_file,
                 entry_id: req.entry_id.clone(),
                 model: source.model.clone(),
-                env: Default::default(),
+                env: super::git_author::session_env(&st, &row).await,
             },
         )
         .await

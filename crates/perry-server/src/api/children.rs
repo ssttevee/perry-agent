@@ -188,7 +188,7 @@ async fn start(st: &AppState, parent: &db::Session, row: &db::Session) -> ApiRes
                 cwd: row.cwd.clone(),
                 pi_session_file: None,
                 model: row.model.clone(),
-                env: Default::default(),
+                env: super::git_author::session_env(st, row).await,
                 delegate: true,
                 fork_from: parent.pi_session_file.clone(),
                 side_chat_of: super::side_chats::side_chat_of(st, row).await?,
