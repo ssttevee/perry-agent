@@ -81,14 +81,17 @@ fn merge(old: &[Item], draft: &[Item], new: &[Item]) -> Vec<Item> {
             out.retain(|n| n.0 != o.0);
         }
     }
+    // A name that two edited rows use: keep both rows, so the user can fix the names.
+    let mut placed: Vec<&str> = Vec::new();
     for d in draft {
         if old.iter().find(|o| o.0 == d.0) == Some(d) {
             continue;
         }
         match out.iter_mut().find(|n| n.0 == d.0) {
-            Some(n) => *n = d.clone(),
-            None => out.push(d.clone()),
+            Some(n) if !placed.contains(&d.0.as_str()) => *n = d.clone(),
+            _ => out.push(d.clone()),
         }
+        placed.push(&d.0);
     }
     out
 }
@@ -704,6 +707,35 @@ impl Render for EnvView {
             body = body.children(self.render_effective(stack, dirty, cx));
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn row(name: &str, value: &str) -> Item {
+        (name.to_owned(), Some(value.to_owned()), false)
+    }
+
+    #[test]
+    fn the_merge_keeps_edits_of_both_users() {
+        let old = [row("A", "1"), row("B", "2")];
+        let new = [row("A", "1"), row("B", "2"), row("C", "3")];
+        // The user changes A, removes B, and adds D.
+        let draft = [row("A", "x"), row("D", "4")];
+        assert_eq!(
+            merge(&old, &draft, &new),
+            [row("A", "x"), row("C", "3"), row("D", "4")]
+        );
+    }
+
+    #[test]
+    fn the_merge_keeps_rows_with_the_same_name() {
+        let draft = [row("", "1"), row("", "2")];
+        assert_eq!(merge(&[], &draft, &[]), draft);
+        let draft = [row("A", "1"), row("A", "2")];
+        assert_eq!(merge(&[], &draft, &[row("A", "0")]), draft);
     }
 }
 
