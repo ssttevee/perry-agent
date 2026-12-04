@@ -517,7 +517,6 @@ async fn the_tools_have_no_actions_yet() {
     let s = h.session(&h.owner, false).await;
     h.prompt(&s, &h.owner).await;
     for (tool, action) in [
-        ("perry_session", "delete"),
         ("perry_config", "workspace.env.set"),
         ("perry_schedule", "create"),
     ] {
