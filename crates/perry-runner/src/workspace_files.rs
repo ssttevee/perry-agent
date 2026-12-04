@@ -175,7 +175,7 @@ fn list_directory(real: &Path, rel: &Path) -> Result<Value, OpError> {
         } else {
             "file"
         };
-        let size = (kind == "file").then(|| meta.len());
+        let size = (kind == "file").then_some(meta.len());
         entries.push((entry.file_name().to_string_lossy().into_owned(), kind, size));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -345,12 +345,9 @@ fn search_files(
             .unwrap_or_default();
         let mut reader = BufReader::new(&mut file);
         let mut number = 0usize;
-        loop {
-            let Ok(Some(_)) = read_line(&mut reader, &mut buf, SEARCH_FILE_MAX as usize) else {
-                break;
-            };
+        while let Ok(Some(_)) = read_line(&mut reader, &mut buf, SEARCH_FILE_MAX as usize) {
             number += 1;
-            if number % 256 == 0 && Instant::now() >= deadline {
+            if number.is_multiple_of(256) && Instant::now() >= deadline {
                 incomplete = true;
                 break 'walk;
             }

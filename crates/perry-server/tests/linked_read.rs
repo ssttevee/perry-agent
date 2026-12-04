@@ -1479,6 +1479,9 @@ async fn the_view_right_of_the_user_of_the_last_prompt_decides_the_read_of_a_lin
 
 // ---- the files (WI-154) ----
 
+/// A call of `read_workspace_files`: workspace, root, path, query and limit.
+type FileCall = (WorkspaceId, String, String, Option<String>, Option<usize>);
+
 struct Files<'a> {
     thread: Option<&'a str>,
     project: Option<&'a str>,
@@ -1556,7 +1559,7 @@ impl H {
         self.db.get_project(project).await.unwrap().unwrap().path
     }
 
-    fn file_calls(&self) -> Vec<(WorkspaceId, String, String, Option<String>, Option<usize>)> {
+    fn file_calls(&self) -> Vec<FileCall> {
         self.runner
             .calls()
             .into_iter()
