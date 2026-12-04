@@ -86,8 +86,11 @@ fn bad(code: &str, message: &str) -> Response {
     error(StatusCode::BAD_REQUEST, code, message)
 }
 
+/// A failed check: the `ApiError` code and the message.
+type Failure = (&'static str, &'static str);
+
 /// The check of a name: `^[A-Za-z_][A-Za-z0-9_]{0,127}$`, and not a name that Perry owns.
-fn check_name(name: &str) -> Result<(), Response> {
+fn check_name(name: &str) -> Result<(), Failure> {
     let mut chars = name.chars();
     let valid = chars
         .next()
@@ -95,27 +98,27 @@ fn check_name(name: &str) -> Result<(), Response> {
         && name.len() <= 128
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !valid {
-        return Err(bad("invalid_name", "the name is not valid"));
+        return Err(("invalid_name", "the name is not valid"));
     }
     let reserved = name.starts_with("PERRY_")
         || name.starts_with("PI_")
         || ["PATH", "HOME", "USER", "SHELL", "PWD"].contains(&name);
     if reserved {
-        return Err(bad("reserved_name", "the name is reserved"));
+        return Err(("reserved_name", "the name is reserved"));
     }
     Ok(())
 }
 
-fn check_value(value: &str) -> Result<(), Response> {
+fn check_value(value: &str) -> Result<(), Failure> {
     if value.len() > 4096 {
-        return Err(bad("value_too_long", "the value has more than 4 KiB"));
+        return Err(("value_too_long", "the value has more than 4 KiB"));
     }
     Ok(())
 }
 
-fn check_count(n: usize) -> Result<(), Response> {
+fn check_count(n: usize) -> Result<(), Failure> {
     if n > 200 {
-        return Err(bad("too_many", "a level has at most 200 variables"));
+        return Err(("too_many", "a level has at most 200 variables"));
     }
     Ok(())
 }
@@ -203,8 +206,8 @@ async fn put_global(State(sh): St, h: HeaderMap, axum::Json(req): axum::Json<Val
         return forbidden();
     }
     let items = req["items"].as_array().cloned().unwrap_or_default();
-    if let Err(r) = check_count(items.len()) {
-        return r;
+    if let Err((code, message)) = check_count(items.len()) {
+        return bad(code, message);
     }
     let mut rows = Vec::new();
     for item in &items {
@@ -212,8 +215,8 @@ async fn put_global(State(sh): St, h: HeaderMap, axum::Json(req): axum::Json<Val
             item["name"].as_str().unwrap_or_default(),
             item["value"].as_str().unwrap_or_default(),
         );
-        if let Err(r) = check_name(name).and_then(|()| check_value(value)) {
-            return r;
+        if let Err((code, message)) = check_name(name).and_then(|()| check_value(value)) {
+            return bad(code, message);
         }
         rows.push((name.to_owned(), value.to_owned()));
     }
@@ -254,17 +257,18 @@ async fn put_workspace(
         return forbidden();
     }
     let items = req["items"].as_array().cloned().unwrap_or_default();
-    if let Err(r) = check_count(items.len()) {
-        return r;
+    if let Err((code, message)) = check_count(items.len()) {
+        return bad(code, message);
     }
     let mut rows: Vec<Row> = Vec::new();
     for item in &items {
         let name = item["name"].as_str().unwrap_or_default();
         let value = item["value"].as_str().map(str::to_owned);
         let unset = item["unset"].as_bool().unwrap_or(false);
-        if let Err(r) = check_name(name).and_then(|()| check_value(value.as_deref().unwrap_or("")))
+        if let Err((code, message)) =
+            check_name(name).and_then(|()| check_value(value.as_deref().unwrap_or("")))
         {
-            return r;
+            return bad(code, message);
         }
         rows.push((name.to_owned(), if unset { None } else { value }, unset));
     }

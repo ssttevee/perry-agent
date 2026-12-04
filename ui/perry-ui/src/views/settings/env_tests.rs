@@ -1,7 +1,7 @@
 //! Headless tests of the Environment pages (WI-150) against the fixture. The fixture has one
 //! instance variable at the start: `XDG_CACHE_HOME=${PERRY_CACHE_DIR}/xdg`.
 
-use super::env::{EnvView, UNSUPPORTED, env_error_text};
+use super::env::{EnvView, Reload, UNSUPPORTED, env_error_text};
 use super::tests::{Env, draw, open, runtime, show, start, wait_for, ws_target};
 use super::{Section, SettingsPane};
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -205,21 +205,20 @@ async fn a_conflict_keeps_the_draft_and_the_user_chooses(cx: &mut TestAppContext
         [("MINE".to_owned(), Some("1".to_owned()), false)]
     );
     // Keep the edits: the page loads the new revision and the draft stays.
-    page.update_in(cx, |p, window, cx| p.test_reload(true, window, cx));
+    page.update_in(cx, |p, window, cx| p.test_reload(Reload::Keep, window, cx));
     wait_for(cx, "the new revision", |cx| {
         page.read_with(cx, |p, _| p.test_revision() != Some(first))
     });
     assert!(!page.read_with(cx, |p, _| p.test_conflict()));
-    assert_eq!(
-        rows(&page, cx),
-        [("MINE".to_owned(), Some("1".to_owned()), false)]
-    );
+    // The edit of the other user stays. The edit of this user goes on top.
+    let both = vec![
+        ("THEIRS".to_owned(), Some("2".to_owned()), false),
+        ("MINE".to_owned(), Some("1".to_owned()), false),
+    ];
+    assert_eq!(rows(&page, cx), both);
     assert!(dirty(&page, cx));
     save(&page, 1, &env, cx);
-    assert_eq!(
-        env.fixture.workspace_env(),
-        [("MINE".to_owned(), Some("1".to_owned()), false)]
-    );
+    assert_eq!(env.fixture.workspace_env(), both);
     // A second conflict, and now the user drops the edits.
     page.update_in(cx, |p, window, cx| p.test_add("LATER", "3", window, cx));
     env.fixture.set_workspace_env(&[("THEIRS", Some("2"))]);
@@ -227,7 +226,7 @@ async fn a_conflict_keeps_the_draft_and_the_user_chooses(cx: &mut TestAppContext
     wait_for(cx, "the conflict", |cx| {
         page.read_with(cx, |p, _| p.test_conflict())
     });
-    page.update_in(cx, |p, window, cx| p.test_reload(false, window, cx));
+    page.update_in(cx, |p, window, cx| p.test_reload(Reload::Drop, window, cx));
     wait_for(cx, "the rows of the server", |cx| {
         rows(&page, cx) == [("THEIRS".to_owned(), Some("2".to_owned()), false)]
     });
@@ -477,5 +476,52 @@ async fn the_page_loads_again_when_it_opens_and_keeps_edits(cx: &mut TestAppCont
         page.read_with(cx, |p, _| p.test_inherited()),
         [("NEW_INSTANCE".to_owned(), "1".to_owned())]
     );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_removed_row_is_removed_from_the_new_list_after_a_conflict(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.set_workspace_env(&[("A", Some("1")), ("B", Some("2"))])
+    });
+    let (_pane, page) = ws_page(&env, cx);
+    ready(&page, cx);
+    page.update_in(cx, |p, _, cx| p.test_remove(0, cx));
+    env.fixture
+        .set_workspace_env(&[("A", Some("1")), ("B", Some("2")), ("C", Some("3"))]);
+    page.update_in(cx, |p, window, cx| p.test_save(window, cx));
+    wait_for(cx, "the conflict", |cx| {
+        page.read_with(cx, |p, _| p.test_conflict())
+    });
+    page.update_in(cx, |p, window, cx| p.test_reload(Reload::Keep, window, cx));
+    wait_for(cx, "the merge", |cx| {
+        !page.read_with(cx, |p, _| p.test_conflict())
+    });
+    // "A" is removed. "B" and the new "C" stay.
+    let names: Vec<String> = rows(&page, cx).into_iter().map(|r| r.0).collect();
+    assert_eq!(names, ["B", "C"]);
+    save(&page, 1, &env, cx);
+    assert_eq!(env.fixture.workspace_env().len(), 2);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_refresh_does_not_drop_edits_and_a_lost_right_keeps_the_guard(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (pane, page) = ws_page(&env, cx);
+    ready(&page, cx);
+    page.update_in(cx, |p, window, cx| p.test_add("MINE", "1", window, cx));
+    // A refresh that is on its way when the user has edits does not replace them.
+    page.update_in(cx, |p, window, cx| {
+        p.test_reload(Reload::Refresh, window, cx)
+    });
+    draw(cx);
+    assert_eq!(rows(&page, cx).len(), 1);
+    // The user loses the right while the edits are open: the guard stays.
+    page.update(cx, |p, cx| p.set_can_write(false, cx));
+    assert!(dirty(&page, cx));
+    assert!(pane.read_with(cx, |p, cx| p.has_unsaved(cx)));
     env.store.shutdown();
 }

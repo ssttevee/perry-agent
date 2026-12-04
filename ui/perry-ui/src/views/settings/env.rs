@@ -60,6 +60,39 @@ pub(crate) fn env_error_text(error: &Error) -> String {
     }
 }
 
+/// What a load does to the draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reload {
+    /// The rows come from the server. The draft is gone.
+    Drop,
+    /// The edits of the user go on top of the new list (see [`merge`]).
+    Keep,
+    /// Like `Drop`, but the answer is ignored when the user has edits, or a save runs.
+    Refresh,
+}
+
+/// The new list with the edits of the user. An edit is a row that differs from the old saved
+/// list, and a row that the user removed. Rows that the user did not touch come from the new
+/// list, so the edits of another user stay.
+fn merge(old: &[Item], draft: &[Item], new: &[Item]) -> Vec<Item> {
+    let mut out: Vec<Item> = new.to_vec();
+    for o in old {
+        if !draft.iter().any(|d| d.0 == o.0) {
+            out.retain(|n| n.0 != o.0);
+        }
+    }
+    for d in draft {
+        if old.iter().find(|o| o.0 == d.0) == Some(d) {
+            continue;
+        }
+        match out.iter_mut().find(|n| n.0 == d.0) {
+            Some(n) => *n = d.clone(),
+            None => out.push(d.clone()),
+        }
+    }
+    out
+}
+
 /// The level that a page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvLevel {
@@ -122,7 +155,7 @@ impl EnvView {
             conflict: false,
             busy: false,
         };
-        view.reload(false, window, cx);
+        view.reload(Reload::Drop, window, cx);
         view
     }
 
@@ -144,17 +177,16 @@ impl EnvView {
 
     /// `true` if the rows differ from the last saved list.
     pub fn is_dirty(&self, cx: &gpui::App) -> bool {
-        self.can_write
-            && self
-                .data
-                .as_ref()
-                .is_some_and(|d| self.draft(cx) != d.items)
+        // A user who lost the right to write keeps the guard for the edits that are open.
+        self.data
+            .as_ref()
+            .is_some_and(|d| self.draft(cx) != d.items)
     }
 
     /// Load again when the user has no edits. The settings pane calls this when the page opens.
     pub fn refresh_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && !self.is_dirty(cx) {
-            self.reload(false, window, cx);
+            self.reload(Reload::Refresh, window, cx);
         }
     }
 
@@ -199,9 +231,8 @@ impl EnvView {
         }
     }
 
-    /// Load the lists. With `keep_draft` the rows stay, and only the revision, the inherited
-    /// list and the effective list change. The next save then applies the draft to the new values.
-    pub fn reload(&mut self, keep_draft: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Load the lists. See [`Reload`] for what happens to the draft.
+    pub fn reload(&mut self, mode: Reload, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         let (store, server, level) = (self.ctx.store.clone(), self.ctx.server, self.level);
@@ -231,12 +262,17 @@ impl EnvView {
                 }
                 match result {
                     Ok(data) => {
+                        match (mode, &this.data) {
+                            (Reload::Refresh, _) if this.busy || this.is_dirty(cx) => return,
+                            (Reload::Keep, Some(old)) => {
+                                let merged = merge(&old.items, &this.draft(cx), &data.items);
+                                this.make_rows(&merged, window, cx);
+                            }
+                            _ => this.make_rows(&data.items, window, cx),
+                        }
                         this.loaded = Load::Ready(());
                         this.error = None;
                         this.conflict = false;
-                        if !keep_draft || this.data.is_none() {
-                            this.make_rows(&data.items, window, cx);
-                        }
                         this.data = Some(data);
                     }
                     Err(e) if this.data.is_none() => {
@@ -326,6 +362,8 @@ impl EnvView {
         }
         self.busy = true;
         self.error = None;
+        // A load that is still on its way is older than this save. Drop its answer.
+        self.generation += 1;
         let (store, server, level) = (self.ctx.store.clone(), self.ctx.server, self.level);
         let sent = draft.clone();
         spawn_op(
@@ -643,12 +681,16 @@ impl Render for EnvView {
                 actions = actions
                     .child(
                         button("keep-env", "Keep my edits and reload", Kind::Plain, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.reload(true, window, cx)),
+                            cx.listener(|this, _, window, cx| {
+                                this.reload(Reload::Keep, window, cx)
+                            }),
                         ),
                     )
                     .child(
                         button("drop-env", "Drop my edits", Kind::Danger, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.reload(false, window, cx)),
+                            cx.listener(|this, _, window, cx| {
+                                this.reload(Reload::Drop, window, cx)
+                            }),
                         ),
                     );
             }
@@ -732,7 +774,11 @@ impl EnvView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.rows.len();
         self.add_row(window, cx);
+        if self.rows.len() == before {
+            return;
+        }
         if let Some(row) = self.rows.last() {
             row.name.update(cx, |i, cx| i.set_text(name, window, cx));
             row.value.update(cx, |i, cx| i.set_text(value, window, cx));
@@ -776,10 +822,10 @@ impl EnvView {
 
     pub(crate) fn test_reload(
         &mut self,
-        keep_draft: bool,
+        mode: Reload,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reload(keep_draft, window, cx);
+        self.reload(mode, window, cx);
     }
 }
