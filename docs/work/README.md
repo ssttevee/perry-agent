@@ -199,6 +199,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-159](WI-159-perry-session-tool.md) | The perry_session tool | 53 | 158 | done |
 | [WI-160](WI-160-perry-config-tool.md) | The perry_config tool | 53 | 158 | done |
 | [WI-161](WI-161-perry-schedule-tool.md) | The perry_schedule tool | 53 | 158 | todo |
+| [WI-162](WI-162-config-tool-discovery-providers.md) | perry_config manages the discovery providers | 54 | 160 | todo |
 
 ## Backlog (not yet in a wave)
 
