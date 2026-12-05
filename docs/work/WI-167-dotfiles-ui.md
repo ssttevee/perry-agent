@@ -52,6 +52,10 @@ What I did not do:
 - A check of the pages by hand in the GUI is open.
 - No test covers the loss of the admin right while the instance page is open.
 
+### Orchestrator checks after the merge
+
+- `main` at `e124c5d3` (WI-165, WI-167 and WI-168): `scripts/check-all.sh` on Linux (11 steps, with `CARGO_BUILD_JOBS=2` for the memory of the machine) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Run `scripts/check-all.sh` on Linux and Windows.

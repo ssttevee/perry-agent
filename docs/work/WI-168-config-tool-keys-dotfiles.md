@@ -34,6 +34,10 @@ Implement section 5 of `docs/design-v11.md`: the `perry_config` areas `ssh_keys`
 
 - Decision: the `user` key changes stay free in a private session of that user. This follows the rule of design v10: a private session has the rights of its owner, and only instance changes ask. A user key is less than an instance key.
 
+### Orchestrator checks after the merge
+
+- `main` at `e124c5d3` (WI-165, WI-167 and WI-168): `scripts/check-all.sh` on Linux (11 steps, with `CARGO_BUILD_JOBS=2` for the memory of the machine) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - A conditional delete by revision for dotfiles and SSH keys in the database layer (the check and the delete are two steps).

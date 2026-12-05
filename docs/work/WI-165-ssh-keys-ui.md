@@ -49,6 +49,10 @@ Implement section 3.4 of `docs/design-v11.md`: the SSH key pages at the instance
 - A GUI check by hand is open (masked multi-line paste of a real key, copy to the clipboard, the dialog on a real ssh unlock against a server of WI-164).
 - Linux and Windows runs of `scripts/check-all.sh` are open.
 
+### Orchestrator checks after the merge
+
+- `main` at `e124c5d3` (WI-165, WI-167 and WI-168): `scripts/check-all.sh` on Linux (11 steps, with `CARGO_BUILD_JOBS=2` for the memory of the machine) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - A Cancel and Escape in the password dialog share one path with other dialogs; a later item can add a visible "Wrong passphrase" state if the server sends the second try with the same request id.

@@ -59,6 +59,8 @@ Not done / not tested:
 
 - `main` at `346c5e32`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch. A real `git ls-remote` over SSH in a built image is still open.
 
+- Orchestrator: the image pin `GH_VERSION` went from 2.106.0 to 2.106.1, because the gh apt repository keeps only the newest version. Follow-up: install `gh` from a release file with a checksum, so an upstream release cannot stop the build.
+
 ## Follow-ups
 
 - WI-165: the clients. Use the routes of design-v11 3.1.1 and the `password` flag and the answer of 3.3.
