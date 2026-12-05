@@ -206,8 +206,14 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-166](WI-166-dotfiles-server.md) | Dotfiles: server, runner and git author | 55 | – | done |
 | [WI-167](WI-167-dotfiles-ui.md) | Dotfiles: clients | 56 | 166 (API contract) | review |
 | [WI-168](WI-168-config-tool-keys-dotfiles.md) | perry_config: SSH keys and dotfiles | 57 | 164, 166 | done |
+| [WI-169](WI-169-safe-workspace-image-change.md) | A workspace image change must not take the workspace down | 58 | – | todo |
 
 ## Backlog (not yet in a wave)
+
+- Image build: install `gh` from a release file with a checksum, not from the apt repository, which keeps only the newest version (found 2026-12-04 when 2.106.0 went away).
+- Install docs: a host template (for example on a NAS) keeps the image tag of the first install, while the self-update changes the container. Document that the template must follow the running tag, or a later "apply" in the host UI goes back to an old image.
+- Dev image updates: `image_override` pins a tag, so each server update needs a matching `perry-workspace-dev` build on the host. Consider a dev image tag that follows the server version, or a build of the dev image by the update.
+- Loading a large image on a host with little Docker space fails: `docker load` unpacks the whole archive first. A build on the host (remote daemon) writes only the new layers. Document it next to the dev image.
 
 These come from the follow-ups of done items. The orchestrator makes them work items when needed. WI-052 checked each entry against the code on 2026-11-29. The entries that the code already did are in the Log of WI-052. "Plan" means that `docs/design-v3.md` section 7 plans the entry.
 
