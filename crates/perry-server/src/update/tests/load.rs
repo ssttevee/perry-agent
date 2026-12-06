@@ -671,3 +671,71 @@ mod runner {
         assert_eq!(e.docker.state().load.saves, 0);
     }
 }
+
+// ---- the update with the names of a load (WI-172 point 5) ----
+
+/// An update with the full local name `perry-server:dev-abc` (no registry prefix) finds the
+/// loaded images in the Docker of the host. It pulls none of them. A dev override moves to the
+/// matching local `perry-workspace-dev` image.
+#[tokio::test]
+async fn an_update_with_local_names_uses_the_loaded_images_and_moves_a_dev_override() {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev-old".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The images that `perry_load_images` put into the host Docker.
+    {
+        let mut s = e.docker.state();
+        for name in [
+            "perry-server:dev-abc",
+            "perry-workspace:dev-abc",
+            "perry-workspace-dev:dev-abc",
+            "perry-executor:dev-abc",
+        ] {
+            s.local.insert(name.to_owned(), format!("sha256:{name}"));
+        }
+    }
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("perry-server:dev-abc")
+        })
+        .await
+        .unwrap();
+    assert_eq!(row.to_server_image, "perry-server:dev-abc");
+    assert_eq!(row.to_workspace_image, "perry-workspace:dev-abc");
+    assert_eq!(row.to_executor_image, "perry-executor:dev-abc");
+    // The row has no tag: the value was an image name.
+    assert_eq!(row.tag, None);
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // Only the updater image is pulled. The three local images are not.
+    assert_eq!(
+        e.docker.state().pulled,
+        vec!["docker:27.5.1-cli".to_owned()]
+    );
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let moved = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        moved.image_override.as_deref(),
+        Some("perry-workspace-dev:dev-abc")
+    );
+    assert_eq!(e.mgr.workspace_default(), "perry-workspace:dev-abc");
+}
+
+/// A tag value without `:` and without `/` is a tag, not a name. `perry-server` alone would
+/// look for `<registry>/perry-perry-server`. The tool text tells the agent to give the tag.
+#[tokio::test]
+async fn a_server_name_needs_its_tag_or_it_is_read_as_a_tag() {
+    use crate::update::settings::is_image_name;
+    assert!(is_image_name("perry-server:dev-abc"));
+    assert!(!is_image_name("perry-server"));
+}
