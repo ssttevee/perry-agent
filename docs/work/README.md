@@ -206,7 +206,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-166](WI-166-dotfiles-server.md) | Dotfiles: server, runner and git author | 55 | – | done |
 | [WI-167](WI-167-dotfiles-ui.md) | Dotfiles: clients | 56 | 166 (API contract) | review |
 | [WI-168](WI-168-config-tool-keys-dotfiles.md) | perry_config: SSH keys and dotfiles | 57 | 164, 166 | done |
-| [WI-169](WI-169-safe-workspace-image-change.md) | A workspace image change must not take the workspace down | 58 | – | in-progress |
+| [WI-169](WI-169-safe-workspace-image-change.md) | A workspace image change must not take the workspace down | 58 | – | done |
 | [WI-170](WI-170-workspace-docker-data-folder.md) | The Docker data of a workspace in the data folder | – | – | todo |
 | [WI-171](WI-171-ssh-sign-wrapper.md) | Commit signing with a locked SSH key | – | – | todo |
 | [WI-172](WI-172-load-workspace-images.md) | Load images built in a workspace into the Docker of the host | 59 | – | done |
