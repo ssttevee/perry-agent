@@ -25,7 +25,8 @@ impl Fixture {
         let dir = TempDir::new().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
-        let config = DaemonConfig::new(TOKEN, &ws);
+        let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.ssh_root = dir.path().join("ssh");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let daemon = Daemon::new(config);

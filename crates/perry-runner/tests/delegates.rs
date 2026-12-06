@@ -56,6 +56,7 @@ impl Fixture {
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.ssh_root = dir.path().join("ssh");
         config.pi_bin = fake_pi();
         config.supervisor.stop_grace = Duration::from_secs(2);
         config.delegate_extension = Some("/opt/test/delegate/index.ts".into());

@@ -52,6 +52,7 @@ impl Fixture {
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
         let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.ssh_root = dir.path().join("ssh");
         config.pi_bin = fake_pi();
         config.supervisor.stop_grace = Duration::from_secs(2);
         tweak(&mut config);
@@ -2511,7 +2512,9 @@ async fn the_environment_settings_reach_new_pi_processes_and_a_change_restarts_i
     let envs = pi_start_envs(tmp.path());
     assert_eq!(envs.len(), 2);
     assert_eq!(envs[1]["MY_TOOL"], "new");
-    assert_eq!(envs[1]["XDG_CACHE_HOME"], Value::Null);
+    // With no setting, pi gets the value of the runner process, if it has one.
+    let inherited = std::env::var("XDG_CACHE_HOME").map_or(Value::Null, Value::String);
+    assert_eq!(envs[1]["XDG_CACHE_HOME"], inherited);
     assert_eq!(envs[1]["PERRY_CACHE_DIR"], cache);
     client.shutdown().await;
     fx.finish().await;

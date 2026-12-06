@@ -24,6 +24,7 @@ struct Fixture {
 async fn fixture() -> Fixture {
     let dir = TempDir::new().unwrap();
     let mut config = DaemonConfig::new(TOKEN, dir.path());
+    config.ssh_root = dir.path().join("ssh");
     config.terminal = TerminalConfig {
         shell: Shell {
             program: "/bin/sh".to_owned(),
