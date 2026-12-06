@@ -280,7 +280,10 @@ fi
 run "root: cargo fmt --check" "$root" root_cargo cargo fmt --check
 run "root: cargo clippy" "$root" root_cargo \
   cargo clippy "${root_scope[@]}" --all-targets --all-features -- -D warnings
-run "root: cargo test" "$root" root_cargo cargo test "${root_scope[@]}" --all-features
+# --no-fail-fast: cargo runs all test programs after a failure, so that the summary names every
+# failed test, not only the tests of the first program that failed.
+run "root: cargo test" "$root" root_cargo \
+  cargo test "${root_scope[@]}" --all-features --no-fail-fast
 # The test of deploy/update.sh uses a fake docker. It needs no Docker.
 run "deploy: update.sh test" "$root" bash deploy/tests/update.test.sh
 # The test of scripts/dev/linux-deps.sh uses a fake sudo and a fake apt-get. It also checks that
@@ -315,7 +318,7 @@ else
       run "ui: cargo fmt --check" "$root/ui" ui_cargo cargo fmt --check
       run "ui: cargo clippy" "$root/ui" ui_cargo \
         cargo clippy --all-targets -- -D warnings
-      run "ui: cargo test" "$root/ui" ui_cargo cargo test
+      run "ui: cargo test" "$root/ui" ui_cargo cargo test --no-fail-fast
       # The wasm target comes from ui/rust-toolchain.toml. rustup installs it on the first call.
       run "ui: wasm check" "$root/ui" ui_cargo \
         cargo check -p perry-web --target wasm32-unknown-unknown
