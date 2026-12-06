@@ -587,3 +587,61 @@ async fn the_marks_version_rises_with_each_change_for_each_user() {
     versions.sort();
     assert_eq!(versions, [Some(4), Some(5)]);
 }
+
+#[tokio::test]
+async fn stats_event_records_usage_of_the_session() {
+    let h = harness().await;
+    let alice = h.user("alice").await;
+    let (ws, s) = h.setup(&alice).await;
+    let stats = |input: u64, output: u64, cost: f64| {
+        json!({"type": "stats", "tokens": {"input": input, "output": output,
+            "cache_read": 100, "cache_write": 10, "total": input + output + 110}, "cost": cost})
+    };
+    let send = |workspace: WorkspaceId, seq: u64, event: Value| RunnerEvent::SessionEvent {
+        workspace_id: workspace,
+        session_id: sid(&s),
+        epoch: None,
+        seq,
+        event,
+    };
+    let activity = h.rev(&alice, &s).await;
+    h.emit(send(wid(&ws), 1, stats(2, 20, 0.5))).await;
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+    assert_eq!(v["tokens_in"], 112);
+    assert_eq!(v["tokens_out"], 20);
+    assert_eq!(v["cost_usd"], 0.5);
+    assert_eq!(h.rev(&alice, &s).await, activity);
+    let rev = v["rev"].as_u64().unwrap();
+
+    // A replay of the same totals changes nothing.
+    h.emit(send(wid(&ws), 2, stats(2, 20, 0.5))).await;
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+    assert_eq!(v["tokens_in"], 112);
+    assert_eq!(v["rev"].as_u64().unwrap(), rev);
+
+    // A later turn sets the new totals. A snapshot of zeros does not erase them.
+    h.emit(send(wid(&ws), 3, stats(5, 30, 0.75))).await;
+    h.emit(send(wid(&ws), 4, json!({"type": "stats", "cost": 0.0})))
+        .await;
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+    assert_eq!(v["tokens_in"], 115);
+    assert_eq!(v["tokens_out"], 30);
+    assert_eq!(v["cost_usd"], 0.75);
+
+    // The list shows the same values.
+    let (_, list) = h.get(&alice, &format!("/workspaces/{ws}/sessions")).await;
+    let row = list
+        .as_array()
+        .or_else(|| list["sessions"].as_array())
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == s.as_str())
+        .unwrap();
+    assert_eq!(row["tokens_out"], 30);
+
+    // An event of the runner of another workspace is ignored.
+    h.emit(send(WorkspaceId::new(), 5, stats(900, 900, 9.0)))
+        .await;
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+    assert_eq!(v["tokens_out"], 30);
+}

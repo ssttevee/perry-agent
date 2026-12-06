@@ -69,6 +69,28 @@ impl ParityState {
     }
 }
 
+/// The usage totals of a `stats` session event: cost, input tokens (with the cache tokens)
+/// and output tokens. `None` for other events, a wrong shape, a bad cost or an overflow.
+pub fn usage_of_event(event: &Value) -> Option<(f64, i64, i64)> {
+    if event.get("type").and_then(Value::as_str) != Some("stats") {
+        return None;
+    }
+    let stats = serde_json::from_value::<SessionStats>(event.clone()).ok()?;
+    if !stats.cost.is_finite() || stats.cost < 0.0 {
+        return None;
+    }
+    let t = &stats.tokens;
+    let tokens_in = t
+        .input
+        .checked_add(t.cache_read)?
+        .checked_add(t.cache_write)?;
+    Some((
+        stats.cost,
+        i64::try_from(tokens_in).ok()?,
+        i64::try_from(t.output).ok()?,
+    ))
+}
+
 /// Map the error of a parity request. These codes have a meaning for the client.
 fn parity_err(err: RunnerError) -> ApiErr {
     match err {
