@@ -650,7 +650,10 @@ impl BollardDocker {
         (
             String,
             std::pin::Pin<
-                Box<dyn futures_util::Stream<Item = Result<bollard::container::LogOutput, Error>> + Send>,
+                Box<
+                    dyn futures_util::Stream<Item = Result<bollard::container::LogOutput, Error>>
+                        + Send,
+                >,
             >,
         ),
         DockerError,

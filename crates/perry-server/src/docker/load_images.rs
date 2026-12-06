@@ -115,9 +115,9 @@ pub fn parse_name(name: &str) -> Result<ImageName, LoadError> {
         let valid = !part.is_empty()
             && part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
             && part.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+            && part.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            });
         if !valid {
             return Err(bad("the repository is not valid"));
         }
@@ -234,7 +234,12 @@ async fn resolve(
             )))
         };
     }
-    if out.end.stderr.to_ascii_lowercase().contains("no such image") {
+    if out
+        .end
+        .stderr
+        .to_ascii_lowercase()
+        .contains("no such image")
+    {
         return Err(LoadError::NotFound(name.full.clone()));
     }
     Err(LoadError::Unavailable(format!(
@@ -332,9 +337,15 @@ mod tests {
     #[test]
     fn names_with_and_without_registry_parse() {
         let n = parse_name("perry-server:dev-abc1234").unwrap();
-        assert_eq!((n.repo.as_str(), n.tag.as_str()), ("perry-server", "dev-abc1234"));
+        assert_eq!(
+            (n.repo.as_str(), n.tag.as_str()),
+            ("perry-server", "dev-abc1234")
+        );
         let n = parse_name("perry-workspace-dev").unwrap();
-        assert_eq!((n.repo.as_str(), n.tag.as_str()), ("perry-workspace-dev", "latest"));
+        assert_eq!(
+            (n.repo.as_str(), n.tag.as_str()),
+            ("perry-workspace-dev", "latest")
+        );
         let n = parse_name("localhost:5050/perry-server:dev-1-dirty").unwrap();
         assert_eq!(n.repo, "localhost:5050/perry-server");
         assert_eq!(n.tag, "dev-1-dirty");

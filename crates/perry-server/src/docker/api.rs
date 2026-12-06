@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use bytes::Bytes;
-use futures_util::Stream;
-use futures_util::future::BoxFuture;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, EndpointSettings, ImageInspect, RestartPolicy,
 };
+use bytes::Bytes;
+use futures_util::Stream;
+use futures_util::future::BoxFuture;
 
 /// Labels as a sorted map.
 pub type Labels = BTreeMap<String, String>;

@@ -25,6 +25,8 @@ struct DockerState {
     /// WI-125: the inspect data of containers by ID, and the bodies of the raw creates.
     full: HashMap<String, bollard::models::ContainerInspectResponse>,
     bodies: Vec<(String, bollard::models::ContainerCreateBody)>,
+    /// WI-172: the daemon of the workspace container and the host side of a load.
+    load: load::LoadState,
 }
 
 #[derive(Default, Clone)]
@@ -125,6 +127,29 @@ impl DockerApi for FakeDocker {
     async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
         self.state().containers.retain(|_, (i, _)| i.id != id);
         Ok(())
+    }
+    async fn exec_collect(
+        &self,
+        container: &str,
+        command: &[String],
+    ) -> Result<crate::docker::ExecOutput, DockerError> {
+        self.load_exec_collect(container, command)
+    }
+    async fn exec_stream(
+        &self,
+        container: &str,
+        command: &[String],
+    ) -> Result<crate::docker::ExecStream, DockerError> {
+        self.load_exec_stream(container, command)
+    }
+    async fn import_image_stream(
+        &self,
+        archive: crate::docker::ByteStream,
+    ) -> Result<(), DockerError> {
+        self.load_import(archive).await
+    }
+    async fn tag_image(&self, image: &str, repo: &str, tag: &str) -> Result<(), DockerError> {
+        self.load_tag(image, repo, tag)
     }
     async fn inspect_container_full(
         &self,
@@ -413,6 +438,8 @@ async fn session(db: &Db) -> (crate::db::Workspace, String) {
         .unwrap();
     (ws, s.id)
 }
+
+mod load;
 
 // ---- tests ----
 
@@ -1242,13 +1269,13 @@ mod api {
         next.run(req).await
     }
 
-    struct Api {
-        env: Env,
-        state: AppState,
-        app: axum::Router,
+    pub(super) struct Api {
+        pub(super) env: Env,
+        pub(super) state: AppState,
+        pub(super) app: axum::Router,
     }
 
-    async fn api(with_manager: bool) -> Api {
+    pub(super) async fn api(with_manager: bool) -> Api {
         api_with(env().await, with_manager).await
     }
 
@@ -1266,7 +1293,7 @@ mod api {
     }
 
     impl Api {
-        async fn call(
+        pub(super) async fn call(
             &self,
             admin: bool,
             method: Method,
