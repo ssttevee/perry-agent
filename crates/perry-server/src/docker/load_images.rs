@@ -104,13 +104,14 @@ pub fn parse_name(name: &str) -> Result<ImageName, LoadError> {
     for (index, part) in parts.iter().enumerate() {
         // The first part can be a registry with a port (digits).
         let mut part = *part;
-        if index == 0 && parts.len() > 1 {
-            if let Some((host, port)) = part.split_once(':') {
-                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(bad("the port of the registry is not valid"));
-                }
-                part = host;
+        if index == 0
+            && parts.len() > 1
+            && let Some((host, port)) = part.split_once(':')
+        {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad("the port of the registry is not valid"));
             }
+            part = host;
         }
         let valid = !part.is_empty()
             && part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
