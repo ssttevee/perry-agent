@@ -491,15 +491,16 @@ async fn a_stalled_load_stops_at_the_deadline_and_frees_the_lock() {
         panic!("wrong error: {err:?}");
     };
     assert!(text.contains("did not end"), "{text}");
-    let s = e.docker.state();
-    // The stream is dropped, so the save ends. No name changed.
-    assert!(
-        s.load
-            .stream_dropped
-            .load(std::sync::atomic::Ordering::SeqCst)
-    );
-    assert!(s.load.tags.is_empty());
-    drop(s);
+    {
+        let s = e.docker.state();
+        // The stream is dropped, so the save ends. No name changed.
+        assert!(
+            s.load
+                .stream_dropped
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(s.load.tags.is_empty());
+    }
     // The lock is free: the next load works.
     e.docker.state().load.stall = false;
     e.mgr

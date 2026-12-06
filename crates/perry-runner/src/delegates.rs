@@ -1608,7 +1608,9 @@ const AGENT_ACTION_WAIT: Duration = Duration::from_secs(11 * 60);
 /// minutes. The pi tool waits a little longer, so this route answers first.
 const LOAD_IMAGES_WAIT: Duration = Duration::from_secs(45 * 60);
 
+/// The body of `POST /load-images`. There is no session field: the token names it.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LoadImagesBody {
     images: Vec<String>,
 }

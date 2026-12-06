@@ -73,6 +73,7 @@ impl Fixture {
                     RunnerRequest::LinkedSessions { .. }
                         | RunnerRequest::MessageSession { .. }
                         | RunnerRequest::AgentAction { .. }
+                        | RunnerRequest::LoadImages { .. }
                 ) {
                     continue;
                 }

@@ -47,11 +47,11 @@ Design v8 section 5 moves the images through a local registry. A user does not w
 
 **Point 5 (names without a registry prefix).** I checked the update code. `perry-server:dev-<sha>` is already a full image name (it has `:`), the siblings are `perry-workspace:dev-<sha>` and `perry-executor:dev-<sha>`, the dev override moves to `perry-workspace-dev:dev-<sha>`, and the images are used from the local Docker with no pull. I found no bug, so I made no change in `update/`. A test now covers the whole flow. Two limits remain: a value with no `:` and no `/` is read as a tag of a registry (the docs and the tool text say to give the tag), and an override image that is not in the host only gives a warning (see Follow-ups).
 
-**Codex review (`gpt-6.1-terra`, effort high) of `068ac218..2b0112d3`.** Findings and state:
+**Codex review (`gpt-6.1-terra`, effort high) of `068ac218..2b0112d3` (the review ran once; I did not ask for a second review of the fixes).** Findings and state:
 - High: a stopped caller (tool abort, runner disconnect or timeout) leaves the server task running. Fixed: a server deadline of 40 minutes in `UpdateManager::load_images` (shorter than the 45 minutes of the runner route), with a test that uses a stalled stream. I did not add a signal from the runner to the server for an abort or a disconnect; the deadline covers it. Open (low): a stalled load holds the lock until the deadline.
 - Medium: the exec reader noticed a dropped consumer only at the next stdout chunk. Fixed: it waits on `tx.closed()` too. No unit test, because it needs a real Docker daemon.
 - Medium: names such as `a..b` passed the check. Fixed: the check follows the Docker grammar for path components and registries. Tests added.
-- Low: `conflict` became 502 on the runner route. Fixed, with a runner test.
+- Low: `conflict` became 502 on the runner route. Fixed, with a runner test. The test also showed that the body of `POST /load-images` must refuse unknown fields (as `/agent-actions` does), so the body cannot name a session. Fixed.
 - Low: the manual and the tool text said a failed load changes no name. Fixed: they say "before the tag step", and the manual names the rare tag failure.
 
 **Checks.** `scripts/check-all.sh` on macOS with `CARGO_BUILD_JOBS=4` and `PERRY_SKIP_UI=1`: all steps pass (fmt, clippy, test, deploy, dev tools, pi extension). I skipped the four `ui/` steps because this machine cannot clone the ghostty source (no SSH key for the git fetch in the build script of `libghostty-vt-sys`); this is not a Zig problem. This item changes no file in `ui/`, and the UI does not use the runner enums. I did not run the Linux and Windows checks. The orchestrator runs them.
