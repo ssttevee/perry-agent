@@ -63,6 +63,8 @@ const RECENT_FOR: Duration = Duration::from_secs(2);
 const ADD_TIMEOUT: Duration = Duration::from_secs(30);
 /// The time that a new agent has to make its socket.
 const AGENT_START_TIMEOUT: Duration = Duration::from_secs(5);
+/// The time that the helper has to send its request line.
+const HELPER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest request line of the helper.
 const MAX_LINE: usize = 8 * 1024;
 /// How many times `ssh-add` can ask the helper for one grant (it asks 3 times for a wrong
@@ -464,7 +466,11 @@ impl SshAgents {
         self.restore_helper();
         if let Some(agent) = state.agents.get_mut(&id) {
             let alive = matches!(agent.child.try_wait(), Ok(None));
-            let files_ok = agent.dir.is_dir() && agent.sock.exists();
+            let files_ok = agent.dir.is_dir()
+                && agent.sock.exists()
+                && agent.slots.iter().enumerate().all(|(i, slot)| {
+                    slot.is_none() || agent.dir.join(format!("slot{i}")).is_file()
+                });
             if alive && files_ok {
                 return Ok(());
             }
@@ -475,19 +481,36 @@ impl SshAgents {
             tracing::warn!("an ssh-agent or its files are gone, the runner starts a new agent");
             let dir = agent.dir.clone();
             let sock = agent.sock.clone();
-            let slots = if agent.dir.is_dir() {
-                agent.slots.clone()
-            } else {
-                vec![None; MAX_SLOTS]
-            };
+            // A slot with a missing file is written again by reconcile.
+            let slots: Vec<Option<(String, String)>> = agent
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(i, slot)| {
+                    slot.clone()
+                        .filter(|_| dir.join(format!("slot{i}")).is_file())
+                })
+                .collect();
             if alive {
                 let _ = agent.child.start_kill();
                 let _ = agent.child.wait().await;
             }
-            make_private_dir(&dir)
-                .map_err(|e| SshError::Failed(format!("cannot make a directory: {e}")))?;
-            let _ = std::fs::remove_file(&sock);
-            let child = self.spawn_agent(&sock).await?;
+            let started = match make_private_dir(&dir) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&sock);
+                    self.spawn_agent(&sock).await
+                }
+                Err(e) => Err(SshError::Failed(format!("cannot make a directory: {e}"))),
+            };
+            let child = match started {
+                Ok(child) => child,
+                Err(err) => {
+                    // No agent runs now. Do not publish a socket that nobody serves.
+                    state.agents.remove(&id);
+                    self.publish_view(state);
+                    return Err(err);
+                }
+            };
             if let Some(pid) = child.id() {
                 let _ = std::fs::write(dir.join("pid"), pid.to_string());
             }
@@ -781,7 +804,11 @@ impl SshAgents {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read.take(MAX_LINE as u64));
         let mut line = String::new();
-        let answer = match reader.read_line(&mut line).await {
+        // A client that sends no line must not keep the service alive.
+        let read = tokio::time::timeout(HELPER_READ_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("timeout")));
+        let answer = match read {
             Ok(n) if n > 0 && line.ends_with('\n') => {
                 match serde_json::from_str::<AskRequest>(&line) {
                     Ok(req) => match self.answer(req).await {
