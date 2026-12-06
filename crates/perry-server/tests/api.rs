@@ -112,6 +112,17 @@ impl WorkspaceHooks for RecordingHooks {
             .push(format!("deleted {}", w.slug));
         Ok(())
     }
+    /// An image with `missing` in its name cannot be had.
+    async fn check_image(&self, image: &str, pull: bool) -> Result<(), String> {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("check_image {image} pull={pull}"));
+        if image.contains("missing") {
+            return Err("pull access denied".to_owned());
+        }
+        Ok(())
+    }
 }
 
 async fn harness_with(config: ApiConfig) -> H {
@@ -2865,6 +2876,83 @@ async fn the_image_and_the_limits_are_for_an_instance_admin() {
     // The owner still reads the values.
     let (_, v) = h.get(&alice, &path).await;
     assert_eq!(v["memory_override"], "12g");
+}
+
+/// WI-169: a new image must be on the host (or be pulled) before the change is saved.
+#[tokio::test]
+async fn an_image_that_cannot_be_had_is_refused_and_nothing_changes() {
+    let hooks = Arc::new(RecordingHooks::default());
+    let mut h = harness_hooks(ApiConfig::default(), hooks.clone()).await;
+    let alice = h.user("alice", false).await;
+    let root = h.user("root", true).await;
+    let ws = h.workspace(&alice, "team").await;
+    let path = format!("/workspaces/{ws}");
+    let (st, v) = h
+        .patch(
+            &root,
+            &path,
+            json!({"image_override": "registry/good:1", "cpus_override": "2"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = h
+        .patch(
+            &root,
+            &path,
+            json!({"name": "Other", "image_override": "registry/missing:1", "cpus_override": "3"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "image_unavailable", "{v}");
+    let msg = v["message"].as_str().unwrap_or_default();
+    assert!(
+        msg.contains("registry/missing:1") && msg.contains("pull access denied"),
+        "{v}"
+    );
+    let (_, v) = h.get(&root, &path).await;
+    assert_eq!(v["name"], "team");
+    assert_eq!(v["image_override"], "registry/good:1");
+    assert_eq!(v["cpus_override"], "2");
+    // The same image again, or a clear, needs no check.
+    let checks = |hooks: &RecordingHooks| {
+        hooks
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.starts_with("check_image"))
+            .count()
+    };
+    let before = checks(&hooks);
+    for body in [
+        json!({"image_override": "registry/good:1"}),
+        json!({"image_override": ""}),
+    ] {
+        let (st, v) = h.patch(&root, &path, body).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    assert_eq!(checks(&hooks), before);
+    // An owner sets `runner_image`: the image must be on the host, and it is not pulled.
+    let (st, v) = h
+        .patch(&alice, &path, json!({"runner_image": "registry/missing:2"}))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = h
+        .patch(&alice, &path, json!({"runner_image": " registry/good:2 "}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The saved value is the checked value.
+    assert_eq!(v["runner_image"], "registry/good:2", "{v}");
+    // Only spaces clear the value.
+    let (st, v) = h.patch(&alice, &path, json!({"runner_image": "  "})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("runner_image").is_none_or(Value::is_null), "{v}");
+    let events = hooks.events.lock().unwrap().clone();
+    assert!(
+        events.contains(&"check_image registry/missing:2 pull=false".to_owned())
+            && events.contains(&"check_image registry/missing:1 pull=true".to_owned()),
+        "{events:?}"
+    );
 }
 
 #[tokio::test]

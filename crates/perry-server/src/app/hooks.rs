@@ -99,6 +99,13 @@ impl WorkspaceHooks for RuntimeHooks {
         Ok(())
     }
 
+    async fn check_image(&self, image: &str, pull: bool) -> Result<(), String> {
+        self.host
+            .check_image(image, pull)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn delete_failed(&self, workspace: &db::Workspace) {
         if let Ok(id) = WorkspaceId::from_str(&workspace.id) {
             self.pool.allow_starts(id).await;

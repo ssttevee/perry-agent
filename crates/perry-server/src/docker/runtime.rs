@@ -197,6 +197,8 @@ pub struct WorkspaceRuntime {
     data_dir: Option<String>,
     /// The `/ws` source of the container of each workspace, as the runtime saw it last.
     ws_mounts: StdMutex<HashMap<String, WsMount>>,
+    /// The images whose last pull failed. Only the first failure gets logged as an error.
+    failed_pulls: StdMutex<std::collections::HashSet<String>>,
 }
 
 impl WorkspaceRuntime {
@@ -223,6 +225,7 @@ impl WorkspaceRuntime {
         Ok(Self {
             data_dir,
             ws_mounts: StdMutex::default(),
+            failed_pulls: StdMutex::default(),
             db,
             docker,
             health,
@@ -292,6 +295,14 @@ impl WorkspaceRuntime {
     /// started again. A stopped runner stays stopped: its container is removed, and the next
     /// start creates the new one. Returns the endpoint if the runner runs afterwards.
     ///
+    /// The new image must be on the host (or be pulled) before the old container is stopped.
+    /// If it cannot be had, the call fails and changes nothing: the old container and the state
+    /// stay (WI-169).
+    ///
+    /// A workspace without a container whose state says that it should run (`starting`,
+    /// `running` or `error`) is started. A success clears the state `error`. In the other
+    /// states the call does nothing, and the next start creates the container.
+    ///
     /// If the start fails after the removal, the state is `error`. The data is safe in the
     /// volumes, and the next start or the reconcile at the server start tries again.
     pub async fn recreate(&self, id: &str) -> Result<Option<RunnerEndpoint>, RuntimeError> {
@@ -300,11 +311,34 @@ impl WorkspaceRuntime {
         if ws.archived_at.is_some() {
             return Err(RuntimeError::Archived);
         }
-        let Some(c) = self.docker.inspect_container(&container_name(id)).await? else {
-            // No container. A start creates it from the current image.
+        let state = RunnerState::parse(&ws.runner_state).unwrap_or(RunnerState::Error);
+        if state == RunnerState::Removing {
+            return Err(RuntimeError::Conflict(
+                "the removal of the workspace did not finish".to_owned(),
+            ));
+        }
+        let should_run = matches!(
+            state,
+            RunnerState::Starting | RunnerState::Running | RunnerState::Error
+        );
+        let existing = self.docker.inspect_container(&container_name(id)).await?;
+        if let Some(c) = &existing {
+            self.check_owner(&c.labels, id)?;
+        }
+        if existing.is_none() && !should_run {
+            // A stopped workspace stays stopped. A start creates the container.
             return Ok(None);
+        }
+        // Get the new image first. Without it, the old container must stay.
+        self.ensure_image(&self.image_of(&ws)).await?;
+        let Some(c) = existing else {
+            return self.start_locked(&ws).await.map(Some);
         };
-        self.check_owner(&c.labels, id)?;
+        // A dead container of a workspace that should run is started again after the change.
+        // A running container is started again, unless the state says that a stop was asked
+        // for (for example a stop that did not finish).
+        let stop_asked = matches!(state, RunnerState::Stopping | RunnerState::Stopped);
+        let start_after = should_run || (c.running && !stop_asked);
         if c.running {
             self.set_state(id, RunnerState::Stopping, None).await?;
             // A failure here must not leave the intent `stopping`: reconcile would not start
@@ -315,17 +349,20 @@ impl WorkspaceRuntime {
                     .await,
             );
             if let Err(e) = stopped {
-                self.mark_error(id).await;
+                // A stop that was asked for keeps the state `stopping`.
+                if start_after {
+                    self.mark_error(id).await;
+                }
                 return Err(e);
             }
         }
         if let Err(e) = ignore_not_found(self.docker.remove_container(&c.id).await) {
-            if c.running {
+            if start_after {
                 self.mark_error(id).await;
             }
             return Err(e);
         }
-        if c.running {
+        if start_after {
             self.start_locked(&ws).await.map(Some)
         } else {
             self.set_stopped(&ws, None).await?;
@@ -843,8 +880,27 @@ impl WorkspaceRuntime {
         self.image_changed(&c, &self.image_of(&workspace)).await
     }
 
+    /// Make sure that a workspace image is on the host, before a workspace uses it (WI-169).
+    /// With `pull`, a missing image is pulled. Without it, a missing image is an error.
+    pub async fn check_image(&self, image: &str, pull: bool) -> Result<(), RuntimeError> {
+        if pull {
+            return self.ensure_image(image).await;
+        }
+        match self.docker.inspect_image(image).await? {
+            Some(_) => Ok(()),
+            None => Err(RuntimeError::ImagePull {
+                image: image.to_owned(),
+                reason: "the image is not on the host".to_owned(),
+            }),
+        }
+    }
+
     /// Pull `docker.workspace_image` when it is not present locally. A present image is never
     /// pulled again here, so a local `perry-workspace:dev` build stays in use.
+    ///
+    /// A failed pull is logged at the level `error` one time for each image. The next failures
+    /// of the same image (for example from the periodic image check) are logged at the level
+    /// `debug`, until a pull of the image works.
     async fn ensure_image(&self, image: &str) -> Result<(), RuntimeError> {
         let present = match self.docker.inspect_image(image).await {
             Ok(found) => found.is_some(),
@@ -857,12 +913,26 @@ impl WorkspaceRuntime {
         match self.docker.pull_image(image).await {
             Ok(()) => {
                 tracing::info!(image = %image, "pulled the workspace image");
+                self.failed_pulls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(image);
                 Ok(())
             }
             Err(e) => {
                 let reason = e.to_string();
-                tracing::error!(image = %image, error = %reason,
-                    "cannot pull the workspace image; set [docker] workspace_image to an image that exists");
+                let first = self
+                    .failed_pulls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(image.to_owned());
+                if first {
+                    tracing::error!(image = %image, error = %reason,
+                        "cannot pull the workspace image; use an image that exists");
+                } else {
+                    tracing::debug!(image = %image, error = %reason,
+                        "cannot pull the workspace image (again)");
+                }
                 Err(RuntimeError::ImagePull {
                     image: image.to_owned(),
                     reason,

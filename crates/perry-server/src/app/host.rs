@@ -41,6 +41,12 @@ pub trait WorkspaceHost: Send + Sync + 'static {
         Err(HostError("recreate is not supported".to_owned()))
     }
 
+    /// Make sure that a workspace image is on the host (WI-169). With `pull`, a missing image is
+    /// pulled. The default body accepts each image (the host has no Docker).
+    async fn check_image(&self, _image: &str, _pull: bool) -> Result<(), HostError> {
+        Ok(())
+    }
+
     /// `Some(true)` if the runner container of the workspace uses an older image than the
     /// configured runner image. `None` if the host cannot tell (the default body).
     async fn runner_image_outdated(&self, _workspace_id: &str) -> Option<bool> {
@@ -138,6 +144,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn recreate(&self, id: &str) -> Result<(), HostError> {
         self.runtime.recreate(id).await.map(|_| ()).map_err(err)
+    }
+
+    async fn check_image(&self, image: &str, pull: bool) -> Result<(), HostError> {
+        self.runtime.check_image(image, pull).await.map_err(err)
     }
 
     async fn runner_image_outdated(&self, id: &str) -> Option<bool> {

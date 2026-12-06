@@ -1134,6 +1134,50 @@ async fn the_rollout_moves_workspace_images_and_falls_back() {
     assert_eq!(checks, HashSet::from([ws.id.clone(), other.id.clone()]));
 }
 
+/// WI-169: a change that fails before the old container is touched keeps that container. The
+/// fallback puts the old image back, and it does not recreate a container that uses it.
+#[tokio::test]
+async fn the_fallback_does_not_recreate_a_container_that_uses_the_old_image() {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The change fails. With the old image back, the check finds the container current.
+    e.rollout.outcomes.lock().unwrap().insert(
+        ws.id.clone(),
+        vec![
+            DriftOutcome::Failed("cannot pull the image".into()),
+            DriftOutcome::Current,
+        ],
+    );
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let w = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(w.image_override.as_deref(), Some("perry-workspace-dev:dev"));
+    assert!(e.rollout.recreated.lock().unwrap().is_empty());
+    let text = e.rollout.told.lock().unwrap()[0].1.clone();
+    assert!(
+        text.contains("It uses perry-workspace-dev:dev again."),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn the_rollout_sets_the_new_tag_on_a_workspace_that_works() {
     let e = env().await;

@@ -95,6 +95,12 @@ pub trait WorkspaceHooks: Send + Sync + 'static {
     }
     /// The `deleted` hook worked, but the row delete failed. The workspace stays.
     async fn delete_failed(&self, _workspace: &db::Workspace) {}
+    /// Make sure that a workspace image is on the host before a `PATCH` saves it (WI-169).
+    /// With `pull`, a missing image is pulled. An error has the Docker error text, and the
+    /// handler then changes nothing.
+    async fn check_image(&self, _image: &str, _pull: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The hooks that do nothing.

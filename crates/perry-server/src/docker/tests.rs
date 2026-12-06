@@ -2011,6 +2011,174 @@ async fn a_failed_pull_of_an_image_override_is_an_error() {
     ));
 }
 
+// ---- a workspace image change must not take the workspace down (WI-169) ----
+
+async fn set_override(e: &Env, id: &str, image: &str) {
+    e.db.update_workspace(
+        id,
+        UpdateWorkspace {
+            image_override: Some(Some(image.into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_pull_on_recreate_keeps_the_old_container_running() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let name = container_name(&id);
+    let old = e.docker.container(&name).unwrap().0;
+    e.docker.remove_image("registry/missing:1");
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    set_override(&e, &id, "registry/missing:1").await;
+
+    let err = e.rt.recreate(&id).await.unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::ImagePull { image, .. } if image == "registry/missing:1"),
+        "{err}"
+    );
+    let (now, _) = e.docker.container(&name).unwrap();
+    assert_eq!(now.id, old.id);
+    assert!(now.running);
+    assert_eq!(e.docker.count("stop_container"), 0);
+    assert_eq!(e.docker.count("remove_container"), 0);
+    assert_eq!(e.state(&id).await.0, "running");
+
+    // A second failure (for example the periodic image check) changes nothing too.
+    assert!(e.rt.recreate(&id).await.is_err());
+    assert_eq!(e.docker.container(&name).unwrap().0.id, old.id);
+    assert_eq!(e.state(&id).await.0, "running");
+
+    // When the image can be had, the recreate works.
+    e.docker.fail_pull.store(false, Ordering::SeqCst);
+    e.rt.recreate(&id).await.unwrap().expect("runs again");
+    let (now, _) = e.docker.container(&name).unwrap();
+    assert_eq!(now.image, "registry/missing:1");
+    assert!(now.running);
+}
+
+#[tokio::test]
+async fn a_failed_pull_on_recreate_keeps_a_stopped_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker.remove_image("registry/missing:1");
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    set_override(&e, &id, "registry/missing:1").await;
+    assert!(e.rt.recreate(&id).await.is_err());
+    assert!(e.docker.container(&container_name(&id)).is_some());
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn recreate_without_a_container_starts_a_runner_that_should_run() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    // The live failure of 2026-12-04: the container is gone and the state is `error`.
+    e.set_state(&id, "error").await;
+    let ep = e.rt.recreate(&id).await.unwrap().expect("started");
+    assert!(!ep.token.is_empty());
+    let (info, _) = e.docker.container(&container_name(&id)).unwrap();
+    assert!(info.running);
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn recreate_without_a_container_and_a_missing_image_keeps_the_state() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.set_state(&id, "error").await;
+    e.docker.remove_image("registry/missing:1");
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    set_override(&e, &id, "registry/missing:1").await;
+    assert!(matches!(
+        e.rt.recreate(&id).await.unwrap_err(),
+        RuntimeError::ImagePull { .. }
+    ));
+    assert!(e.docker.names().is_empty());
+    assert_eq!(e.state(&id).await.0, "error");
+}
+
+#[tokio::test]
+async fn recreate_starts_a_dead_container_of_a_runner_that_should_run() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let name = container_name(&id);
+    // The container died, but the state says that the runner should run.
+    e.docker.set_running(&name, false);
+    e.set_state(&id, "error").await;
+    e.rt.recreate(&id).await.unwrap().expect("started");
+    assert!(e.docker.container(&name).unwrap().0.running);
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn recreate_does_not_start_a_runner_whose_stop_was_asked_for() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // A stop that did not finish: the container still runs, the state is `stopping`.
+    e.set_state(&id, "stopping").await;
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert!(e.docker.names().is_empty());
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn recreate_without_a_container_of_a_stopped_runner_needs_no_image() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.set_state(&id, "stopped").await;
+    e.docker.remove_image("registry/missing:1");
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    set_override(&e, &id, "registry/missing:1").await;
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert_eq!(e.docker.count("pull_image"), 0);
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn recreate_is_refused_while_a_removal_is_not_finished() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.set_state(&id, "removing").await;
+    assert!(matches!(
+        e.rt.recreate(&id).await.unwrap_err(),
+        RuntimeError::Conflict(_)
+    ));
+    assert_eq!(e.docker.count("remove_container"), 0);
+}
+
+#[tokio::test]
+async fn check_image_pulls_only_when_asked() {
+    let e = env().await;
+    e.docker.remove_image("registry/new:1");
+    // Without a pull, a missing image is an error, and Docker gets no pull.
+    assert!(matches!(
+        e.rt.check_image("registry/new:1", false).await.unwrap_err(),
+        RuntimeError::ImagePull { .. }
+    ));
+    assert_eq!(e.docker.count("pull_image"), 0);
+    // A failed pull gives the Docker error.
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    let text =
+        e.rt.check_image("registry/new:1", true)
+            .await
+            .unwrap_err()
+            .to_string();
+    assert!(text.contains("unauthorized"), "{text}");
+    e.docker.fail_pull.store(false, Ordering::SeqCst);
+    e.rt.check_image("registry/new:1", true).await.unwrap();
+    e.rt.check_image("registry/new:1", false).await.unwrap();
+}
+
 // ---- recover: a dead container while the server runs (WI-118) ----
 
 #[tokio::test]

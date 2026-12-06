@@ -127,12 +127,12 @@ pub async fn update(
         return Err(ApiErr::bad_request("name must not be empty"));
     }
     // The image and the limits decide what runs on the host. Only an instance admin changes them.
+    let is_admin = st
+        .db
+        .can(&user.user_id, Action::EditGlobalConfig, None)
+        .await?;
     let overrides = if changes_overrides {
-        if !st
-            .db
-            .can(&user.user_id, Action::EditGlobalConfig, None)
-            .await?
-        {
+        if !is_admin {
             return Err(ApiErr::forbidden(
                 "only an instance admin can change the image or the resource limits",
             ));
@@ -141,6 +141,32 @@ pub async fn update(
     } else {
         None
     };
+    // A new image must be on the host before it is saved. Else the next recreate removes the
+    // old container and cannot create the new one (WI-169). Only an instance admin can make
+    // the host pull an image.
+    let new_override = overrides
+        .as_ref()
+        .and_then(|(image, _, _)| image.clone().flatten())
+        .filter(|i| row.image_override.as_ref() != Some(i));
+    // An empty `runner_image` clears it. The saved value is the value that is checked.
+    let runner_image = req
+        .runner_image
+        .as_deref()
+        .map(str::trim)
+        .map(|i| (!i.is_empty()).then(|| i.to_owned()));
+    let new_runner_image = runner_image
+        .clone()
+        .flatten()
+        .filter(|i| row.runner_image.as_ref() != Some(i));
+    for image in new_override.iter().chain(new_runner_image.iter()) {
+        if let Err(err) = st.hooks.check_image(image, is_admin).await {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                "image_unavailable",
+                format!("cannot use the image {image}: {err}"),
+            ));
+        }
+    }
     if req.name.is_some()
         || req.runner_image.is_some()
         || req.auto_continue.is_some()
@@ -153,7 +179,7 @@ pub async fn update(
                 &ws_id,
                 UpdateWorkspace {
                     name: req.name,
-                    runner_image: req.runner_image.map(Some),
+                    runner_image,
                     auto_continue: req.auto_continue,
                     image_override,
                     cpus_override,
