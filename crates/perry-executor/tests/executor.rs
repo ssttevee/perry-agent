@@ -829,8 +829,10 @@ async fn a_command_gets_the_settings_of_the_server_expanded_on_the_executor() {
                 .with_env("XDG_CACHE_HOME", "${PERRY_CACHE_DIR}/xdg")
                 .with_env("MY_LITERAL", "$${PERRY_CACHE_DIR}")
                 .with_env("MY_UNKNOWN", "[${PERRY_TEST_SURELY_UNSET_NAME}]")
-                // A setting does not see another setting.
-                .with_env("MY_CHAIN", "${XDG_CACHE_HOME}")
+                // A setting does not see another setting. Use a name that only this test
+                // sets: a Perry session has `XDG_CACHE_HOME` in its own environment.
+                .with_env("MY_FIRST", "one")
+                .with_env("MY_CHAIN", "${MY_FIRST}")
                 // The names that Perry owns are ignored.
                 .with_env("PERRY_CACHE_DIR", "/evil"),
         )
