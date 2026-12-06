@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { PERRY_UPDATE_PARAMETERS, formatStarted, perryUpdate, readUpdateConfig, registerUpdate } from "./update.ts";
+import {
+  PERRY_LOAD_IMAGES_PARAMETERS,
+  PERRY_UPDATE_PARAMETERS,
+  formatLoaded,
+  formatStarted,
+  perryLoadImages,
+  perryUpdate,
+  readUpdateConfig,
+  registerUpdate,
+} from "./update.ts";
 
 function server(status, json) {
   return new Promise((resolve) => {
@@ -92,7 +101,64 @@ test("the tool is registered only with the loopback", () => {
   process.env.PERRY_DELEGATE_TOKEN = "t";
   registerUpdate(pi);
   Object.assign(process.env, saved);
-  assert.equal(tools.length, 1);
-  assert.equal(tools[0].name, "perry_update");
+  assert.deepEqual(tools.map((t) => t.name), ["perry_update", "perry_load_images"]);
   assert.deepEqual(tools[0].parameters.required, ["tag"]);
+  assert.deepEqual(tools[1].parameters.required, ["images"]);
+  assert.equal(tools[1].parameters, PERRY_LOAD_IMAGES_PARAMETERS);
+});
+
+test("the load posts the image names and tells the agent to call the update", async () => {
+  const images = [
+    { name: "perry-server:dev-1", id: "sha256:aa" },
+    { name: "perry-workspace:dev-1", id: "sha256:bb" },
+  ];
+  const { s, calls, url } = await server(200, { images });
+  const result = await perryLoadImages({ baseUrl: url, token: "tok" }, { images: [" perry-server:dev-1 ", "perry-workspace:dev-1"] });
+  s.close();
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].url, "/load-images");
+  assert.equal(calls[0].auth, "Bearer tok");
+  assert.deepEqual(JSON.parse(calls[0].body), { images: ["perry-server:dev-1", "perry-workspace:dev-1"] });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.details.images, images);
+  assert.match(result.content[0].text, /perry_update with the tag "perry-server:dev-1"/);
+  assert.match(formatLoaded([{ name: "perry-executor:t", id: "x" }]), /load the image perry-server too/);
+});
+
+test("the load maps the status codes to clear errors", async () => {
+  const cases = [
+    [403, /instance admin/],
+    [404, /not in the Docker of this workspace/],
+    [507, /no space/],
+    [502, /did not finish: boom/],
+  ];
+  for (const [status, pattern] of cases) {
+    const { s, url } = await server(status, { message: "boom" });
+    const result = await perryLoadImages({ baseUrl: url, token: "t" }, { images: ["a"] });
+    s.close();
+    assert.equal(result.isError, true, String(status));
+    assert.match(result.content[0].text, pattern);
+  }
+});
+
+test("the load needs a list of names, and reports a down server", async () => {
+  for (const params of [{}, { images: [] }, { images: [" "] }, { images: "a" }]) {
+    const result = await perryLoadImages({ baseUrl: "http://127.0.0.1:1", token: "t" }, params);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /images is required/);
+  }
+  const down = await perryLoadImages({ baseUrl: "http://127.0.0.1:1", token: "t" }, { images: ["a"] });
+  assert.equal(down.isError, true);
+  assert.match(down.content[0].text, /did not finish/);
+});
+
+test("a call that waits too long stops with a clear error", async () => {
+  const s = http.createServer(() => {});
+  await new Promise((resolve) => s.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${s.address().port}`;
+  const result = await perryLoadImages({ baseUrl: url, token: "t" }, { images: ["a"] }, undefined, 50);
+  s.closeAllConnections();
+  s.close();
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /did not answer in time/);
 });

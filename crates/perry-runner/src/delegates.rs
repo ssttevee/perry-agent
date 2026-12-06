@@ -772,6 +772,10 @@ impl Delegates {
                 let body: UpdateBody = read_body(req).await?;
                 self.start_update(caller, body).await
             }
+            (Method::POST, ["load-images"]) => {
+                let body: LoadImagesBody = read_body(req).await?;
+                self.load_images(caller, body).await
+            }
             (Method::GET, ["runners"]) => {
                 let answer = self.inner.execs.list_runners(caller.session_id).await;
                 exec_response(answer)
@@ -985,6 +989,56 @@ impl Delegates {
         }
     }
 
+    /// `POST /load-images {images}`: copy images from the Docker of this workspace into the Docker
+    /// of the host (WI-172). The body has the names only. The server streams the archive out of
+    /// the workspace container itself, so no archive goes through the link. The call waits for
+    /// the end of the copy, at most [`LOAD_IMAGES_WAIT`]. The server checks that the session
+    /// belongs to an instance admin.
+    async fn load_images(&self, caller: TokenInfo, body: LoadImagesBody) -> HttpResult {
+        let answer = self
+            .inner
+            .requests
+            .request_timeout(
+                RunnerRequest::LoadImages {
+                    session_id: caller.session_id,
+                    images: body.images,
+                },
+                LOAD_IMAGES_WAIT,
+            )
+            .await
+            .map_err(|e| {
+                HttpError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    match e {
+                        RequestError::Disconnected => "disconnected",
+                        RequestError::Timeout => "timeout",
+                    },
+                    format!("the server did not answer: {e}"),
+                )
+            })?;
+        match answer {
+            RunnerResponse::ImagesLoaded { images } => {
+                Ok(json_response(StatusCode::OK, &json!({"images": images})))
+            }
+            RunnerResponse::Error { code, message } => {
+                let status = match code.as_str() {
+                    "forbidden" => StatusCode::FORBIDDEN,
+                    "invalid_request" => StatusCode::BAD_REQUEST,
+                    "not_found" => StatusCode::NOT_FOUND,
+                    "no_space" => StatusCode::INSUFFICIENT_STORAGE,
+                    "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Err(HttpError(status, "server_error", message))
+            }
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
+    }
+
     /// `POST /update`: start a self-update of the Perry stack (WI-114). The server checks that
     /// the session belongs to an instance admin.
     async fn start_update(&self, caller: TokenInfo, body: UpdateBody) -> HttpResult {
@@ -1155,7 +1209,8 @@ impl Delegates {
                 | RunnerResponse::Executors { .. }
                 | RunnerResponse::Executor { .. }
                 | RunnerResponse::ExecAccepted { .. }
-                | RunnerResponse::UpdateStarted { .. },
+                | RunnerResponse::UpdateStarted { .. }
+                | RunnerResponse::ImagesLoaded { .. },
             ) => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
                 "server_error",
@@ -1547,6 +1602,15 @@ struct AgentActionBody {
 /// How long a call of an agent action waits for the server. A confirmation of the user can
 /// take 10 minutes (design-v10 section 5), so this is a little longer.
 const AGENT_ACTION_WAIT: Duration = Duration::from_secs(11 * 60);
+
+/// How long `POST /load-images` waits for the server. A copy of several GB can take many
+/// minutes. The pi tool waits a little longer, so this route answers first.
+const LOAD_IMAGES_WAIT: Duration = Duration::from_secs(45 * 60);
+
+#[derive(Deserialize)]
+struct LoadImagesBody {
+    images: Vec<String>,
+}
 
 #[derive(Deserialize)]
 struct UpdateBody {

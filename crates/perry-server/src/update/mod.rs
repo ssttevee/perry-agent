@@ -43,7 +43,7 @@ pub use settings::{
 
 use crate::app::WorkspaceHost;
 use crate::db::{Db, DbError, NewUpdate, Update, UpdateState};
-use crate::docker::{ContainerInfo, ContainerSpec, DockerApi};
+use crate::docker::{ContainerInfo, ContainerSpec, DockerApi, LoadError, LoadedImage};
 
 /// How long an update may run, from its start. After this time the row is `failed`.
 pub const MAX_UPDATE_AGE: Duration = Duration::from_secs(10 * 60);
@@ -126,6 +126,8 @@ pub struct UpdateManager {
     /// Updates for which this process runs a watch.
     watching: Mutex<std::collections::HashSet<String>>,
     start_lock: tokio::sync::Mutex<()>,
+    /// One image load at a time (WI-172).
+    load_lock: tokio::sync::Mutex<()>,
     /// This manager, for the tasks that outlive a call.
     me: std::sync::Weak<Self>,
 }
@@ -157,7 +159,21 @@ impl UpdateManager {
             launches: Mutex::default(),
             watching: Mutex::default(),
             start_lock: tokio::sync::Mutex::new(()),
+            load_lock: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Copy images from the Docker of a workspace container into the Docker of the host
+    /// (WI-172). One load at a time: a second call gets [`LoadError::Busy`].
+    pub async fn load_images(
+        &self,
+        workspace_id: &str,
+        images: &[String],
+    ) -> Result<Vec<LoadedImage>, LoadError> {
+        // Check the names first, so a bad call never takes the lock.
+        crate::docker::parse_names(images)?;
+        let _guard = self.load_lock.try_lock().map_err(|_| LoadError::Busy)?;
+        crate::docker::load_images(self.docker.as_ref(), workspace_id, images).await
     }
 
     pub fn settings(&self) -> Result<&UpdateSettings, &str> {

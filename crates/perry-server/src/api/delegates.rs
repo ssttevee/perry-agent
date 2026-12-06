@@ -351,6 +351,9 @@ impl RunnerRequestHandler for AppState {
             RunnerRequest::StartUpdate { session_id, tag } => {
                 super::updates::runner_start(self, workspace, session_id, tag).await
             }
+            RunnerRequest::LoadImages { session_id, images } => {
+                super::updates::runner_load_images(self, workspace, session_id, images).await
+            }
             body @ (RunnerRequest::ListExecutors { .. }
             | RunnerRequest::ResolveExecutor { .. }
             | RunnerRequest::ExecStart { .. }) => {

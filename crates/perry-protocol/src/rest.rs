@@ -89,6 +89,30 @@ pub struct StartUpdateRequest {
     pub session_id: Option<String>,
 }
 
+/// Body of `POST /admin/images/load` (WI-172): copy images from the Docker of a workspace into
+/// the Docker of the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadImagesRequest {
+    /// The id of the workspace whose container has the images.
+    pub workspace: String,
+    /// The image names in the Docker of the workspace, for example `perry-server:dev-1a2b3c4`.
+    pub images: Vec<String>,
+}
+
+/// One image that `POST /admin/images/load` copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadedImageInfo {
+    pub name: String,
+    /// The image ID in the Docker of the host.
+    pub id: String,
+}
+
+/// Response of `POST /admin/images/load`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadImagesResponse {
+    pub images: Vec<LoadedImageInfo>,
+}
+
 /// Response of `GET /admin/updates`: the newest update first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateList {

@@ -18,6 +18,7 @@ mod cleanup;
 mod data_dir;
 mod health;
 mod limits;
+mod load_images;
 #[cfg(test)]
 mod live_tests;
 pub mod own_container;
@@ -36,6 +37,7 @@ pub use bollard_api::BollardDocker;
 pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
 pub use data_dir::{WORKSPACE_DATA_DIR_ENV, normalize_data_dir};
 pub use health::{RunnerHealth, TcpHealth};
+pub use load_images::{LoadError, LoadedImage, load_images, parse_names};
 pub use limits::{LimitError, ResourceLimits, parse_cpus, parse_memory};
 pub use runtime::{
     ActivityGuard, ReconcileReport, RunnerEndpoint, RunnerState, RuntimeError, WorkspaceRuntime,

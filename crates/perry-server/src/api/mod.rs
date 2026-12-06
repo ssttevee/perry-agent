@@ -322,6 +322,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/admin/update", post(updates::start))
         .route("/admin/updates", get(updates::list))
+        .route("/admin/images/load", post(updates::load_images))
         .route("/executors", get(executors::list))
         .route("/executors/enrollments", post(executors::create_enrollment))
         .route("/executors/enroll", post(executors::enroll))
