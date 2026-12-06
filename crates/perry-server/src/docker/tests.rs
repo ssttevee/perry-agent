@@ -2119,6 +2119,44 @@ async fn recreate_starts_a_dead_container_of_a_runner_that_should_run() {
 }
 
 #[tokio::test]
+async fn recreate_does_not_start_a_runner_whose_stop_was_asked_for() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // A stop that did not finish: the container still runs, the state is `stopping`.
+    e.set_state(&id, "stopping").await;
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert!(e.docker.names().is_empty());
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn recreate_without_a_container_of_a_stopped_runner_needs_no_image() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.set_state(&id, "stopped").await;
+    e.docker.remove_image("registry/missing:1");
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    set_override(&e, &id, "registry/missing:1").await;
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert_eq!(e.docker.count("pull_image"), 0);
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn recreate_is_refused_while_a_removal_is_not_finished() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.set_state(&id, "removing").await;
+    assert!(matches!(
+        e.rt.recreate(&id).await.unwrap_err(),
+        RuntimeError::Conflict(_)
+    ));
+    assert_eq!(e.docker.count("remove_container"), 0);
+}
+
+#[tokio::test]
 async fn check_image_pulls_only_when_asked() {
     let e = env().await;
     e.docker.remove_image("registry/new:1");

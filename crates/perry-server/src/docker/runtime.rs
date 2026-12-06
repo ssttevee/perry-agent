@@ -312,6 +312,11 @@ impl WorkspaceRuntime {
             return Err(RuntimeError::Archived);
         }
         let state = RunnerState::parse(&ws.runner_state).unwrap_or(RunnerState::Error);
+        if state == RunnerState::Removing {
+            return Err(RuntimeError::Conflict(
+                "the removal of the workspace did not finish".to_owned(),
+            ));
+        }
         let should_run = matches!(
             state,
             RunnerState::Starting | RunnerState::Running | RunnerState::Error
@@ -320,17 +325,20 @@ impl WorkspaceRuntime {
         if let Some(c) = &existing {
             self.check_owner(&c.labels, id)?;
         }
+        if existing.is_none() && !should_run {
+            // A stopped workspace stays stopped. A start creates the container.
+            return Ok(None);
+        }
         // Get the new image first. Without it, the old container must stay.
         self.ensure_image(&self.image_of(&ws)).await?;
         let Some(c) = existing else {
-            if should_run {
-                return self.start_locked(&ws).await.map(Some);
-            }
-            // A stopped workspace stays stopped. A start creates the container.
-            return Ok(None);
+            return self.start_locked(&ws).await.map(Some);
         };
         // A dead container of a workspace that should run is started again after the change.
-        let start_after = c.running || should_run;
+        // A running container is started again, unless the state says that a stop was asked
+        // for (for example a stop that did not finish).
+        let stop_asked = matches!(state, RunnerState::Stopping | RunnerState::Stopped);
+        let start_after = should_run || (c.running && !stop_asked);
         if c.running {
             self.set_state(id, RunnerState::Stopping, None).await?;
             // A failure here must not leave the intent `stopping`: reconcile would not start
@@ -341,7 +349,10 @@ impl WorkspaceRuntime {
                     .await,
             );
             if let Err(e) = stopped {
-                self.mark_error(id).await;
+                // A stop that was asked for keeps the state `stopping`.
+                if start_after {
+                    self.mark_error(id).await;
+                }
                 return Err(e);
             }
         }
