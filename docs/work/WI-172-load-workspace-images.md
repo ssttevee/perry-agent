@@ -56,6 +56,10 @@ Design v8 section 5 moves the images through a local registry. A user does not w
 
 **Checks.** `scripts/check-all.sh` on macOS with `CARGO_BUILD_JOBS=4` and `PERRY_SKIP_UI=1`: all steps pass (fmt, clippy, test, deploy, dev tools, pi extension). I skipped the four `ui/` steps because this machine cannot clone the ghostty source (no SSH key for the git fetch in the build script of `libghostty-vt-sys`); this is not a Zig problem. This item changes no file in `ui/`, and the UI does not use the runner enums. I did not run the Linux and Windows checks. The orchestrator runs them.
 
+Orchestrator (2026-12-06): checks of the merge `82f4d102`.
+- Linux, in a Perry workspace container (dev image): all steps pass except one executor test, `without_a_running_executor_the_swap_is_direct`, that failed with `ETXTBSY`. This was a race in `check_binary` of the executor (not in this item). Fixed in `01ff496f` (the spawn tries again on `ETXTBSY`); the upgrade tests then passed 8 times in the container.
+- Windows: all checks passed, including the `ui/` steps.
+
 ## Follow-ups
 
 - Tell the agent when a workspace override image (for example `perry-workspace-dev:<tag>`) is not in the host Docker. Today the update logs a warning, the rollout fails after 120 seconds, and the workspace keeps its old image. A check in the update start could name the missing image at once.
