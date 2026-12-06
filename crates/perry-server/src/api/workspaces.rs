@@ -148,12 +148,16 @@ pub async fn update(
         .as_ref()
         .and_then(|(image, _, _)| image.clone().flatten())
         .filter(|i| row.image_override.as_ref() != Some(i));
-    let new_runner_image = req
+    // An empty `runner_image` clears it. The saved value is the value that is checked.
+    let runner_image = req
         .runner_image
         .as_deref()
         .map(str::trim)
-        .filter(|i| !i.is_empty() && row.runner_image.as_deref() != Some(*i))
-        .map(str::to_owned);
+        .map(|i| (!i.is_empty()).then(|| i.to_owned()));
+    let new_runner_image = runner_image
+        .clone()
+        .flatten()
+        .filter(|i| row.runner_image.as_ref() != Some(i));
     for image in new_override.iter().chain(new_runner_image.iter()) {
         if let Err(err) = st.hooks.check_image(image, is_admin).await {
             return Err(ApiErr::new(
@@ -175,7 +179,7 @@ pub async fn update(
                 &ws_id,
                 UpdateWorkspace {
                     name: req.name,
-                    runner_image: req.runner_image.map(Some),
+                    runner_image,
                     auto_continue: req.auto_continue,
                     image_override,
                     cpus_override,

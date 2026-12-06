@@ -2938,9 +2938,15 @@ async fn an_image_that_cannot_be_had_is_refused_and_nothing_changes() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     let (st, v) = h
-        .patch(&alice, &path, json!({"runner_image": "registry/good:2"}))
+        .patch(&alice, &path, json!({"runner_image": " registry/good:2 "}))
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
+    // The saved value is the checked value.
+    assert_eq!(v["runner_image"], "registry/good:2", "{v}");
+    // Only spaces clear the value.
+    let (st, v) = h.patch(&alice, &path, json!({"runner_image": "  "})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("runner_image").is_none_or(Value::is_null), "{v}");
     let events = hooks.events.lock().unwrap().clone();
     assert!(
         events.contains(&"check_image registry/missing:2 pull=false".to_owned())
