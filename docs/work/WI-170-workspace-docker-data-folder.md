@@ -1,7 +1,7 @@
 # WI-170: The Docker data of a workspace in the data folder
 
 - Status: todo
-- Wave: 59
+- Wave: – (backlog)
 - Depends on: – (WI-163 added the data folder)
 - Path: `crates/perry-server` (`docker/runtime.rs`, the container creation), `docs/install-manual.md` section 6.1, `docs/design-v11.md` section 2
 - Branch: –
@@ -11,6 +11,8 @@
 The workspace container runs its own Docker daemon. Its data (`/var/lib/docker`) is the named volume `perry-ws-<id>-docker` (`docker/runtime.rs`). WI-163 moved `/ws` to a host folder when `[docker] workspace_data_dir` is set, but the Docker data stayed in the volume. On a host where the Docker storage is small, an image build in the workspace fills the Docker storage of the host. That storage is shared with the other containers of the host.
 
 To develop Perry with Perry, an agent builds the Perry images in the workspace (`scripts/release/images.sh`). These builds need many GB.
+
+Priority: low. It matters only for a host where the Docker storage is small and the data folder is on another disk.
 
 ## Scope
 
