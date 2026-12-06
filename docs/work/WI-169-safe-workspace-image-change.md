@@ -1,10 +1,10 @@
 # WI-169: A workspace image change must not take the workspace down
 
-- Status: todo
+- Status: in-progress
 - Wave: 58
 - Depends on: –
 - Path: `crates/perry-server` (the workspace `PATCH` route, `recreate`, the image check and the container creation in `docker/`), `docs/design.md`
-- Branch: –
+- Branch: `perry/s-efb5cf5b`
 
 ## Goal
 
