@@ -1163,7 +1163,13 @@ impl UpdateManager {
         };
         let restored = self.db.update_workspace(&ws.id, changes).await;
         let recreated = match restored {
-            Ok(updated) => self.rollout.recreate_workspace(&updated).await,
+            // A change can fail before the old container is touched, for example when the new
+            // image cannot be had (WI-169). Then the container still uses the old image, and a
+            // recreate would only end its sessions.
+            Ok(updated) => match self.rollout.check_workspace(&ws.id).await {
+                crate::app::DriftOutcome::Current | crate::app::DriftOutcome::Recreated => Ok(()),
+                _ => self.rollout.recreate_workspace(&updated).await,
+            },
             Err(err) => Err(err.to_string()),
         };
         match recreated {
