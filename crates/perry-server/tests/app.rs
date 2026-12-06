@@ -163,6 +163,7 @@ impl FakeHost {
 
     async fn start(&self, id: &str, bind: SocketAddr) {
         let mut config = DaemonConfig::new(TOKEN, &self.ws_root);
+        config.ssh_root = self.ws_root.join("ssh");
         config.pi_bin = fake_pi();
         config.supervisor.stop_grace = Duration::from_secs(2);
         let mut listener = tokio::net::TcpListener::bind(bind).await;

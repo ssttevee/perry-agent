@@ -103,7 +103,7 @@ The image does not set `PERRY_RUNNER_STUB`. The runner daemon runs by default.
 
 - The image has `openssh-client`. `/etc/ssh/ssh_known_hosts` (from `docker/runner/ssh/ssh_known_hosts`) has the host keys of github.com, gitlab.com and codeberg.org. The build checks the fingerprints. To change a key, change the file and the list in the Dockerfile.
 - `/etc/ssh/ssh_config.d/50-perry.conf` names the key files `${PERRY_SSH_DIR}/slot0` to `slot15`. The runner writes there the keys that have a passphrase, and gives each process that has an agent its own `PERRY_SSH_DIR`, `SSH_AUTH_SOCK` and `SSH_ASKPASS`. The image sets a default `PERRY_SSH_DIR`, because ssh stops when the variable is not set.
-- The runner keeps the agents and their key files in `PERRY_SSH_ROOT` (default `/tmp/perry-ssh`, mode 0700). Do not put it on a volume. At start the runner stops the agents of an earlier run and removes the directory.
+- The runner keeps the agents and their key files in `PERRY_SSH_ROOT` (default `/tmp/perry-ssh`, mode 0700). Do not put it on a volume. At start the runner takes an exclusive lock on the file `lock` in this directory, stops the agents of an earlier run and removes their directories. If another live process holds the lock, the runner does not touch the directory and runs with the SSH agents off (it writes a warning). Each runner on one machine needs its own directory.
 - Keys without a passphrase never go to a file: they go into the agent through `ssh-add -`.
 - A shell on a terminal asks for a passphrase on the terminal itself. A process without a terminal (pi, and a command that it runs) asks the app through the helper `perry-runner ssh-askpass`.
 

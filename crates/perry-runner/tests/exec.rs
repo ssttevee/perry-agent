@@ -274,6 +274,7 @@ impl Fixture {
 
     async fn with(ws: TempDir, repo: TempDir, session: SessionId) -> Self {
         let mut config = DaemonConfig::new(TOKEN, ws.path());
+        config.ssh_root = ws.path().join("ssh");
         config.delegates.poll_wait = Duration::from_millis(300);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

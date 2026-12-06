@@ -17,8 +17,18 @@ use perry_runner::ssh::{AskFn, ProcKind, SshAgents, UnlockError};
 const PASS: &str = "correct horse battery staple 7731";
 const WRONG: &str = "not the passphrase 0042";
 
+/// A command for a tool of ssh. It does not inherit the SSH variables of the session that runs
+/// the tests (a forced `SSH_ASKPASS`, an agent socket, the variables of Perry).
+fn tool(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::var("HOME").unwrap_or_default());
+    cmd
+}
+
 fn have(program: &str) -> bool {
-    Command::new(program)
+    tool(program)
         .arg("-?")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -45,7 +55,7 @@ struct Made {
 /// Make a key with `ssh-keygen`, in a folder that the test removes.
 fn make_key(dir: &Path, name: &str, passphrase: Option<&str>) -> Made {
     let file = dir.join(format!("k-{name}"));
-    let status = Command::new("ssh-keygen")
+    let status = tool("ssh-keygen")
         .args([
             "-q",
             "-t",
@@ -64,7 +74,7 @@ fn make_key(dir: &Path, name: &str, passphrase: Option<&str>) -> Made {
     let public = std::fs::read_to_string(file.with_extension("pub"))
         .or_else(|_| std::fs::read_to_string(format!("{}.pub", file.display())))
         .unwrap();
-    let list = Command::new("ssh-keygen")
+    let list = tool("ssh-keygen")
         .arg("-lf")
         .arg(format!("{}.pub", file.display()))
         .output()
@@ -133,7 +143,12 @@ fn fixture() -> Fixture {
     }
 }
 
-fn run_in_env(agents: &SshAgents, session: SessionId, program: &str, args: &[&str]) -> Output {
+fn run_in_env<S: AsRef<std::ffi::OsStr>>(
+    agents: &SshAgents,
+    session: SessionId,
+    program: &str,
+    args: &[S],
+) -> Output {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .env_clear()
@@ -146,12 +161,18 @@ fn run_in_env(agents: &SshAgents, session: SessionId, program: &str, args: &[&st
 }
 
 /// The fingerprints that an agent holds (`ssh-add -l`).
+/// The arguments of the command that makes ssh ask the helper for the passphrase of a slot file.
+/// `ssh-add` always names the key file in its prompt. `ssh-keygen -y` does not in OpenSSH 9.2.
+fn unlock_args(slot: &Path, ttl: &str) -> Vec<String> {
+    vec!["-t".to_owned(), ttl.to_owned(), slot.display().to_string()]
+}
+
 fn loaded(agents: &SshAgents, session: Option<SessionId>) -> Vec<String> {
     let env = agents.env_for(session, ProcKind::Terminal);
     let Some(sock) = env.get("SSH_AUTH_SOCK") else {
         return Vec::new();
     };
-    let out = Command::new("ssh-add")
+    let out = tool("ssh-add")
         .arg("-l")
         .env("SSH_AUTH_SOCK", sock)
         .output()
@@ -266,21 +287,15 @@ async fn ssh_unlocks_a_locked_key_through_the_helper_and_the_agent_keeps_it() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    // `ssh-keygen -y` reads the key file and asks for the passphrase as ssh does.
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    // `ssh-add` reads the key file and asks for the passphrase as ssh does. It names the file
+    // in the prompt on each OpenSSH version (`ssh-keygen -y` does not on version 9.2).
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(
         out.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.starts_with("ssh-ed25519 "), "{stdout}");
-    assert!(!stdout.contains(PASS));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(PASS));
     let calls = calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, session);
@@ -305,12 +320,7 @@ async fn a_wrong_passphrase_gets_one_more_try() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(
         out.status.success(),
         "{}",
@@ -340,12 +350,7 @@ async fn two_wrong_passphrases_fail_and_the_key_stays_locked() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains(WRONG) && !stderr.contains(PASS));
@@ -371,12 +376,7 @@ async fn a_cancelled_dialog_fails_the_ssh_command_with_a_clear_text() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("the user cancelled the dialog"),
@@ -403,12 +403,7 @@ async fn a_timeout_of_the_dialog_fails_the_ssh_command() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("did not answer in time"));
     f.agents.shutdown().await;
@@ -428,9 +423,9 @@ async fn an_unlocked_key_leaves_the_agent_after_the_ttl() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let args = ["-y", "-f", &slot.display().to_string()];
+    let args = unlock_args(&slot, "2");
     assert!(
-        run_in_env(&f.agents, session, "ssh-keygen", &args)
+        run_in_env(&f.agents, session, "ssh-add", &args)
             .status
             .success()
     );
@@ -439,7 +434,7 @@ async fn an_unlocked_key_leaves_the_agent_after_the_ttl() {
     assert!(loaded(&f.agents, None).is_empty(), "the TTL ended");
     // The next use needs a new unlock.
     assert!(
-        run_in_env(&f.agents, session, "ssh-keygen", &args)
+        run_in_env(&f.agents, session, "ssh-add", &args)
             .status
             .success()
     );
@@ -563,14 +558,9 @@ async fn a_new_push_with_the_same_keys_keeps_an_unlock() {
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
     assert!(
-        run_in_env(
-            &f.agents,
-            session,
-            "ssh-keygen",
-            &["-y", "-f", &slot.display().to_string()]
-        )
-        .status
-        .success()
+        run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"))
+            .status
+            .success()
     );
     assert_eq!(loaded(&f.agents, None).len(), 1);
     // The same key and a new key: the unlock stays.
@@ -678,12 +668,7 @@ async fn nothing_secret_reaches_the_log() {
         .unwrap();
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(out.status.success());
     f.agents.shutdown().await;
     let log = String::from_utf8_lossy(&sink.0.lock().unwrap()).to_string();
@@ -790,13 +775,105 @@ async fn a_key_that_is_removed_during_the_unlock_does_not_stay_in_the_agent() {
     f.agents.set_asker(ask);
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
-    let out = run_in_env(
-        &f.agents,
-        session,
-        "ssh-keygen",
-        &["-y", "-f", &slot.display().to_string()],
-    );
+    let out = run_in_env(&f.agents, session, "ssh-add", &unlock_args(&slot, "3600"));
     assert!(!out.status.success());
     assert_eq!(loaded(&f.agents, None), vec![other.key.fingerprint.clone()]);
     f.agents.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_runner_on_the_same_root_keeps_the_agents_of_the_first() {
+    need_ssh!();
+    let f = fixture();
+    let keys = tempfile::tempdir().unwrap();
+    let plain = make_key(keys.path(), "plain", None);
+    f.agents
+        .set_workspace_keys(vec![plain.key.clone()], Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let before = loaded(&f.agents, None);
+    assert_eq!(before.len(), 1);
+    let helper_before = std::fs::read_to_string(f.agents.helper()).unwrap();
+    let env = f.agents.env_for(None, ProcKind::Pi);
+    let dir = PathBuf::from(&env["PERRY_SSH_DIR"]);
+
+    // A second service on the same root runs with the agents off. It changes nothing.
+    let second = SshAgents::new(f.root.clone(), "ssh-agent".into(), "ssh-add".into());
+    assert!(
+        second
+            .set_workspace_keys(vec![plain.key.clone()], Duration::from_secs(60))
+            .await
+            .is_err()
+    );
+    assert!(second.set_helper_program(Path::new("/bin/false")).is_err());
+    assert!(second.env_for(None, ProcKind::Pi).is_empty());
+    second.shutdown().await;
+    drop(second);
+
+    assert!(dir.join("agent.sock").exists());
+    assert_eq!(loaded(&f.agents, None), before);
+    assert_eq!(
+        std::fs::read_to_string(f.agents.helper()).unwrap(),
+        helper_before
+    );
+    assert!(f.root.join("askpass.sock").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_root_is_free_again_after_the_owner_ends() {
+    need_ssh!();
+    let f = fixture();
+    let Fixture { _dir, root, agents } = f;
+    agents.shutdown().await;
+    drop(agents);
+    // A child that another test forks at this moment can hold the lock until its `exec`. So
+    // the root can be busy for a short time.
+    let mut again = None;
+    for _ in 0..100 {
+        let candidate = SshAgents::new(root.clone(), "ssh-agent".into(), "ssh-add".into());
+        if candidate.helper().exists() && candidate.env_for(None, ProcKind::Pi).is_empty() {
+            let keys = tempfile::tempdir().unwrap();
+            let plain = make_key(keys.path(), "probe", None);
+            if candidate
+                .set_workspace_keys(vec![plain.key], Duration::from_secs(60))
+                .await
+                .is_ok()
+            {
+                again = Some(candidate);
+                break;
+            }
+        }
+        drop(candidate);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(again.is_some(), "the root is free after the owner ends");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_agent_directory_and_helper_come_back() {
+    need_ssh!();
+    let f = fixture();
+    let keys = tempfile::tempdir().unwrap();
+    let plain = make_key(keys.path(), "plain", None);
+    let locked = make_key(keys.path(), "locked", Some(PASS));
+    let ttl = Duration::from_secs(3600);
+    let list = vec![plain.key.clone(), locked.key.clone()];
+    f.agents
+        .set_workspace_keys(list.clone(), ttl)
+        .await
+        .unwrap();
+    let env = f.agents.env_for(None, ProcKind::Pi);
+    let dir = PathBuf::from(&env["PERRY_SSH_DIR"]);
+    // Someone removes the directory (the agent keeps running without its socket) and the helper.
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_file(f.agents.helper()).unwrap();
+    f.agents.set_workspace_keys(list, ttl).await.unwrap();
+    // The path that running processes have works again.
+    assert_eq!(f.agents.env_for(None, ProcKind::Pi), env);
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert_eq!(loaded(&f.agents, None), vec![plain.key.fingerprint.clone()]);
+    assert!(dir.join("slot0").exists());
+    let script = std::fs::read_to_string(f.agents.helper()).unwrap();
+    assert!(script.contains("perry-runner"), "{script}");
 }

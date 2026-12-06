@@ -101,6 +101,7 @@ impl Fixture {
         );
         script(&node, &body);
         let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.ssh_root = dir.path().join("ssh");
         config.pi_bin = pkg.join("bin/pi");
         config.node_bin = node;
         config.introspect_script = Some(dir.path().join("introspect.mjs"));

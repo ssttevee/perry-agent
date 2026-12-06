@@ -176,7 +176,13 @@ struct Inner {
     grants: Mutex<HashMap<String, Grant>>,
     recent: Mutex<HashMap<(PathBuf, usize), (String, Instant)>>,
     unlock_locks: Mutex<UnlockLocks>,
-    /// `false` when the socket or the helper could not be made.
+    /// The program that the helper script starts.
+    helper_program: Mutex<PathBuf>,
+    /// The lock on the root. Another runner on the same root cannot get it, so it cannot stop
+    /// or remove our agents. It stays until the agents end.
+    _lock: Option<std::fs::File>,
+    /// `false` when the socket or the helper could not be made, or when another process owns
+    /// the root.
     ready: bool,
 }
 
@@ -193,11 +199,19 @@ impl SshAgents {
     pub fn new(root: PathBuf, agent_bin: PathBuf, add_bin: PathBuf) -> Self {
         let socket = root.join("askpass.sock");
         let helper = root.join("askpass");
-        let ready = match prepare_root(&root, &helper) {
-            Ok(()) => true,
-            Err(err) => {
+        let program = std::env::current_exe().unwrap_or_default();
+        let (ready, lock) = match prepare_root(&root, &helper, &program) {
+            Ok(lock) => (true, Some(lock)),
+            Err(PrepareError::Busy) => {
+                tracing::warn!(
+                    root = %root.display(),
+                    "the SSH agents are off: another process uses this directory"
+                );
+                (false, None)
+            }
+            Err(PrepareError::Io(err)) => {
                 tracing::warn!(%err, "the SSH agents are off: the directory cannot be made");
-                false
+                (false, None)
             }
         };
         let inner = Arc::new(Inner {
@@ -213,6 +227,8 @@ impl SshAgents {
             grants: Default::default(),
             recent: Default::default(),
             unlock_locks: Default::default(),
+            helper_program: Mutex::new(program),
+            _lock: lock,
             ready,
         });
         let this = Self { inner };
@@ -240,7 +256,25 @@ impl SshAgents {
     /// Use another program for the helper script. A test uses it, because the test binary is
     /// not `perry-runner`.
     pub fn set_helper_program(&self, program: &Path) -> Result<(), SshError> {
+        self.unavailable()?;
+        *self.inner.helper_program.lock().expect("helper lock") = program.to_owned();
         write_helper(&self.inner.helper, program).map_err(|e| SshError::Failed(e.to_string()))
+    }
+
+    /// Write the helper script again when the file is missing or points to another program.
+    fn restore_helper(&self) {
+        let program = self
+            .inner
+            .helper_program
+            .lock()
+            .expect("helper lock")
+            .clone();
+        let current = std::fs::read_to_string(&self.inner.helper).ok();
+        if current.as_deref() != Some(helper_script(&program).as_str())
+            && let Err(err) = write_helper(&self.inner.helper, &program)
+        {
+            tracing::warn!(%err, "the SSH helper cannot be written again");
+        }
     }
 
     fn unavailable(&self) -> Result<(), SshError> {
@@ -294,6 +328,10 @@ impl SshAgents {
 
     /// Stop all agents and remove their files.
     pub async fn shutdown(&self) {
+        if !self.inner.ready {
+            // Another process owns the root. Its files are not ours.
+            return;
+        }
         let mut state = self.inner.state.lock().await;
         let ids: Vec<AgentId> = state.agents.keys().copied().collect();
         for id in ids {
@@ -423,36 +461,48 @@ impl SshAgents {
     }
 
     async fn ensure_agent(&self, state: &mut State, id: AgentId) -> Result<(), SshError> {
+        self.restore_helper();
         if let Some(agent) = state.agents.get_mut(&id) {
-            match agent.child.try_wait() {
-                Ok(None) => return Ok(()),
-                // The agent died. Start a new one in the same directory: the socket path does
-                // not change, so the processes that run keep working. The unlocked keys are
-                // gone, and the slot files stay.
-                _ => {
-                    tracing::warn!("an ssh-agent ended, the runner starts a new one");
-                    let dir = agent.dir.clone();
-                    let slots = agent.slots.clone();
-                    let sock = agent.sock.clone();
-                    let _ = std::fs::remove_file(&sock);
-                    let child = self.spawn_agent(&sock).await?;
-                    if let Some(pid) = child.id() {
-                        let _ = std::fs::write(dir.join("pid"), pid.to_string());
-                    }
-                    state.agents.insert(
-                        id,
-                        Agent {
-                            dir,
-                            sock,
-                            child,
-                            loaded: BTreeSet::new(),
-                            public: BTreeMap::new(),
-                            slots,
-                        },
-                    );
-                    return Ok(());
-                }
+            let alive = matches!(agent.child.try_wait(), Ok(None));
+            let files_ok = agent.dir.is_dir() && agent.sock.exists();
+            if alive && files_ok {
+                return Ok(());
             }
+            // The agent died, or someone removed its directory or socket. Start a new agent in
+            // the same directory: the socket path does not change, so the processes that run
+            // keep working. The unlocked keys are gone. The slot files stay, unless the
+            // directory was removed: then reconcile writes them again.
+            tracing::warn!("an ssh-agent or its files are gone, the runner starts a new agent");
+            let dir = agent.dir.clone();
+            let sock = agent.sock.clone();
+            let slots = if agent.dir.is_dir() {
+                agent.slots.clone()
+            } else {
+                vec![None; MAX_SLOTS]
+            };
+            if alive {
+                let _ = agent.child.start_kill();
+                let _ = agent.child.wait().await;
+            }
+            make_private_dir(&dir)
+                .map_err(|e| SshError::Failed(format!("cannot make a directory: {e}")))?;
+            let _ = std::fs::remove_file(&sock);
+            let child = self.spawn_agent(&sock).await?;
+            if let Some(pid) = child.id() {
+                let _ = std::fs::write(dir.join("pid"), pid.to_string());
+            }
+            state.agents.insert(
+                id,
+                Agent {
+                    dir,
+                    sock,
+                    child,
+                    loaded: BTreeSet::new(),
+                    public: BTreeMap::new(),
+                    slots,
+                },
+            );
+            return Ok(());
         }
         let name = random_hex(8).map_err(SshError::Failed)?;
         let dir = self.inner.root.join(format!("a-{name}"));
@@ -712,13 +762,16 @@ impl SshAgents {
                 return;
             }
         };
-        let this = self.clone();
+        // The task holds a weak reference: it must not keep the agents and the lock alive when
+        // the owner drops them.
+        let weak = Arc::downgrade(&self.inner);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
-                let this = this.clone();
+                let Some(inner) = weak.upgrade() else { break };
+                let this = SshAgents { inner };
                 tokio::spawn(async move { this.serve_one(stream).await });
             }
         });
@@ -1059,9 +1112,13 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
-fn write_helper(path: &Path, program: &Path) -> std::io::Result<()> {
+fn helper_script(program: &Path) -> String {
     let quoted = program.display().to_string().replace('\'', "'\\''");
-    let script = format!("#!/bin/sh\nexec '{quoted}' ssh-askpass \"$@\"\n");
+    format!("#!/bin/sh\nexec '{quoted}' ssh-askpass \"$@\"\n")
+}
+
+fn write_helper(path: &Path, program: &Path) -> std::io::Result<()> {
+    let script = helper_script(program);
     let _ = std::fs::remove_file(path);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -1072,9 +1129,34 @@ fn write_helper(path: &Path, program: &Path) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Make the root directory, stop the agents of an earlier run and write the helper script.
-fn prepare_root(root: &Path, helper: &Path) -> std::io::Result<()> {
+/// Why the root is not ready.
+enum PrepareError {
+    /// A live process holds the lock of the root.
+    Busy,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for PrepareError {
+    fn from(err: std::io::Error) -> Self {
+        PrepareError::Io(err)
+    }
+}
+
+/// Make the root directory and take its lock. Then stop the agents of an earlier run and write
+/// the helper script. When another live process holds the lock, nothing in the root changes.
+fn prepare_root(root: &Path, helper: &Path, program: &Path) -> Result<std::fs::File, PrepareError> {
     make_private_dir(root)?;
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(root.join("lock"))?;
+    match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(err) if err == rustix::io::Errno::WOULDBLOCK => return Err(PrepareError::Busy),
+        Err(err) => return Err(PrepareError::Io(err.into())),
+    }
     if let Ok(entries) = std::fs::read_dir(root) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1084,8 +1166,8 @@ fn prepare_root(root: &Path, helper: &Path) -> std::io::Result<()> {
             }
         }
     }
-    let program = std::env::current_exe()?;
-    write_helper(helper, &program)
+    write_helper(helper, program)?;
+    Ok(lock)
 }
 
 /// Stop the agent of a directory that an earlier run of the runner left. The pid file is

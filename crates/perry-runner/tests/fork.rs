@@ -38,6 +38,7 @@ impl Fixture {
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(ws.join("sessions")).unwrap();
         let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.ssh_root = dir.path().join("ssh");
         config.pi_bin = fake_pi();
         config.supervisor.stop_grace = Duration::from_secs(2);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
