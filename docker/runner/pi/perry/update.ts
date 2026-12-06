@@ -9,7 +9,16 @@
 // container of this session is created again. So the agent must end its turn at once. The
 // server sends the result to this session as a message that starts with "[Perry]".
 //
-// The code uses only syntax that Node can run without a build step, and no import.
+// The tool `perry_load_images` (WI-172) copies images that the agent built in the Docker of this
+// workspace into the Docker of the host. Then `perry_update` can use them by their full name. The
+// archive does not go through this tool: the server reads it from the workspace container. The
+// call waits for the end of the copy, which can take many minutes. The global `fetch` of Node
+// stops after 5 minutes without response headers, so this call uses `postJson` of `config-tool.ts`
+// (`node:http`).
+//
+// The code uses only syntax that Node can run without a build step.
+
+import { postJson } from "./config-tool.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -99,6 +108,78 @@ export async function perryUpdate(config: UpdateConfig, params: any, signal?: Ab
   }
 }
 
+/** The route waits at most 45 minutes. This part waits a little longer, so the route answers first. */
+export const LOAD_WAIT_MS = 45 * 60 * 1000 + 15_000;
+
+export const PERRY_LOAD_IMAGES_PARAMETERS = {
+  type: "object",
+  properties: {
+    images: {
+      type: "array",
+      items: { type: "string" },
+      minItems: 1,
+      maxItems: 16,
+      description:
+        "The names of the images in the Docker of this workspace, for example " +
+        "perry-server:dev-1a2b3c4, perry-workspace:dev-1a2b3c4, perry-workspace-dev:dev-1a2b3c4 " +
+        "and perry-executor:dev-1a2b3c4. Use the names that scripts/dev/images.sh prints.",
+    },
+  },
+  required: ["images"],
+  additionalProperties: false,
+} as const;
+
+/** The text of the answer of a good load. */
+export function formatLoaded(images: { name: string; id: string }[]): string {
+  const lines = images.map((image) => `- ${image.name} (${image.id})`).join("\n");
+  const server = images.find((image) => /(^|\/)perry-server(:|$)/.test(image.name));
+  const next = server
+    ? `Next: call perry_update with the tag ${JSON.stringify(server.name)}.`
+    : "Next: load the image perry-server too, and then call perry_update with its full name.";
+  return `Perry loaded these images into the Docker of the host:\n${lines}\n${next}`;
+}
+
+/** Run one call of `perry_load_images`. Exported for the test. */
+export async function perryLoadImages(
+  config: UpdateConfig,
+  params: any,
+  signal?: AbortSignal,
+  timeoutMs: number = LOAD_WAIT_MS,
+) {
+  const images = Array.isArray(params?.images)
+    ? params.images.filter((name: unknown) => typeof name === "string").map((name: string) => name.trim())
+    : [];
+  if (images.length === 0 || images.some((name: string) => !name)) {
+    return failure("images is required: a list of image names, for example [\"perry-server:dev-1a2b3c4\"].");
+  }
+  try {
+    const answer = await postJson(config, "/load-images", { images }, signal, timeoutMs);
+    let json: any = null;
+    try {
+      json = answer.text ? JSON.parse(answer.text) : null;
+    } catch {
+      // Keep the raw text for the error message.
+    }
+    if (answer.status < 200 || answer.status >= 300) {
+      const message = json?.message ?? (answer.text || `HTTP ${answer.status}`);
+      if (answer.status === 403) {
+        return failure("Only the sessions of an instance admin can load images.");
+      }
+      if (answer.status === 404) return failure(`An image is not in the Docker of this workspace. ${message}`);
+      if (answer.status === 507) return failure(`The host has no space for the images. ${message}`);
+      return failure(`The load did not finish: ${message}`);
+    }
+    const loaded = Array.isArray(json?.images) ? json.images : [];
+    return {
+      content: [{ type: "text", text: formatLoaded(loaded) }],
+      details: { status: "loaded", images: loaded },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return failure(`The load did not finish: ${message}`);
+  }
+}
+
 export function registerUpdate(pi: any) {
   const config = readUpdateConfig(process.env);
   if (!config) return;
@@ -118,6 +199,20 @@ export function registerUpdate(pi: any) {
     parameters: PERRY_UPDATE_PARAMETERS,
     async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined) {
       return perryUpdate(config, params ?? {}, signal);
+    },
+  });  pi.registerTool({
+    name: "perry_load_images",
+    label: "Load images into the Docker of the host",
+    description:
+      "Copy images that you built in the Docker of this workspace (scripts/dev/images.sh, with no --push) " +
+      "into the Docker of the host that runs Perry. Perry streams them: it needs no registry. " +
+      "Give the image names that images.sh prints. After the load, call perry_update with the full name " +
+      "of the loaded server image, for example perry-server:dev-1a2b3c4. " +
+      "Only the sessions of an instance admin can use it. A load of several images takes some minutes. " +
+      "A load that fails before the end changes no image name of the host.",
+    parameters: PERRY_LOAD_IMAGES_PARAMETERS,
+    async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined) {
+      return perryLoadImages(config, params ?? {}, signal);
     },
   });
 }

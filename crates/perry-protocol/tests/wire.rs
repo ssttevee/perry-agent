@@ -2994,6 +2994,37 @@ fn runner_update_messages() {
     );
 }
 
+/// WI-172: the request to copy images into the Docker of the host, and its answer.
+#[test]
+fn runner_load_images_messages() {
+    check(
+        RunnerToServer::Request {
+            rid: "r-1".into(),
+            body: RunnerRequest::LoadImages {
+                session_id: session(),
+                images: vec!["perry-server:dev-1a2b3c4".into()],
+            },
+        },
+        json!({"type": "request", "rid": "r-1",
+               "body": {"type": "load_images", "session_id": SESSION,
+                        "images": ["perry-server:dev-1a2b3c4"]}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-1".into(),
+            result: RunnerResponse::ImagesLoaded {
+                images: vec![perry_protocol::rest::LoadedImageInfo {
+                    name: "perry-server:dev-1a2b3c4".into(),
+                    id: "sha256:abc".into(),
+                }],
+            },
+        },
+        json!({"type": "response", "rid": "r-1",
+               "result": {"type": "images_loaded",
+                          "images": [{"name": "perry-server:dev-1a2b3c4", "id": "sha256:abc"}]}}),
+    );
+}
+
 /// WI-129: the import requests and their answer.
 #[test]
 fn import_session_types() {

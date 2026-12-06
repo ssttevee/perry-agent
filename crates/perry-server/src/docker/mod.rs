@@ -20,6 +20,7 @@ mod health;
 mod limits;
 #[cfg(test)]
 mod live_tests;
+mod load_images;
 pub mod own_container;
 mod runtime;
 pub mod spec_copy;
@@ -29,14 +30,15 @@ mod tests;
 use serde::Deserialize;
 
 pub use api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperResult, HelperSpec, Labels,
-    VolumeInfo, VolumeSpec, WsMount,
+    ByteStream, ContainerInfo, ContainerSpec, DockerApi, DockerError, EXEC_TEXT_LIMIT, ExecEnd,
+    ExecOutput, ExecStream, HelperResult, HelperSpec, Labels, VolumeInfo, VolumeSpec, WsMount,
 };
 pub use bollard_api::BollardDocker;
 pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
 pub use data_dir::{WORKSPACE_DATA_DIR_ENV, normalize_data_dir};
 pub use health::{RunnerHealth, TcpHealth};
 pub use limits::{LimitError, ResourceLimits, parse_cpus, parse_memory};
+pub use load_images::{LoadError, LoadedImage, load_images, parse_names};
 pub use runtime::{
     ActivityGuard, ReconcileReport, RunnerEndpoint, RunnerState, RuntimeError, WorkspaceRuntime,
     container_name, data_volume_name, docker_volume_name,

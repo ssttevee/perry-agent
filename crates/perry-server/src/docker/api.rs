@@ -2,11 +2,15 @@
 //! This lets unit tests use a fake. [`crate::docker::BollardDocker`] is the real one.
 
 use std::collections::BTreeMap;
+use std::pin::Pin;
 
 use async_trait::async_trait;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, EndpointSettings, ImageInspect, RestartPolicy,
 };
+use bytes::Bytes;
+use futures_util::Stream;
+use futures_util::future::BoxFuture;
 
 /// Labels as a sorted map.
 pub type Labels = BTreeMap<String, String>;
@@ -114,6 +118,42 @@ pub struct HelperResult {
     pub exit_code: i64,
     /// The last part of the output (standard output and standard error).
     pub output: String,
+}
+
+/// A stream of bytes that can fail. The archive of an image goes through it in chunks, so
+/// the server never holds the whole archive in memory (WI-172).
+pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, DockerError>> + Send>>;
+
+/// The most text that a call keeps of the standard error of an exec (and of the standard
+/// output for [`DockerApi::exec_collect`]).
+pub const EXEC_TEXT_LIMIT: usize = 64 * 1024;
+
+/// The end of a command that ran in a container (WI-172).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecEnd {
+    /// The exit code. `None` when Docker did not give one.
+    pub exit_code: Option<i64>,
+    /// The last part of the standard error, at most [`EXEC_TEXT_LIMIT`] bytes.
+    pub stderr: String,
+}
+
+/// The result of a short command in a container (WI-172).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub end: ExecEnd,
+    /// The start of the standard output, at most [`EXEC_TEXT_LIMIT`] bytes.
+    pub stdout: String,
+}
+
+/// A command that runs in a container, with its standard output as a stream (WI-172).
+///
+/// Read `stdout` to its end, then await `end`. A consumer that stops early drops `stdout`.
+/// The reader task of the call then stops and closes the connection to Docker, so the
+/// command gets a closed pipe and ends.
+pub struct ExecStream {
+    pub stdout: ByteStream,
+    /// Resolves when the command has ended. It is valid after `stdout` has ended.
+    pub end: BoxFuture<'static, Result<ExecEnd, DockerError>>,
 }
 
 /// A container that exists.
@@ -240,6 +280,36 @@ pub trait DockerApi: Send + Sync {
     /// A command that fails gives `Ok` with its exit code. An error means that Docker could not
     /// run the helper.
     async fn run_helper(&self, _spec: &HelperSpec) -> Result<HelperResult, DockerError> {
+        Err(unsupported())
+    }
+
+    // ---- the copy of images from a workspace daemon to the host (WI-172) ----
+
+    /// Run a short command in a running container, without a shell and without a TTY. Wait for
+    /// its end. The output is cut at [`EXEC_TEXT_LIMIT`]. `NotFound` when the container does
+    /// not exist.
+    async fn exec_collect(
+        &self,
+        _container: &str,
+        _command: &[String],
+    ) -> Result<ExecOutput, DockerError> {
+        Err(unsupported())
+    }
+    /// Run a command in a running container, and give its standard output as a stream.
+    async fn exec_stream(
+        &self,
+        _container: &str,
+        _command: &[String],
+    ) -> Result<ExecStream, DockerError> {
+        Err(unsupported())
+    }
+    /// Load an image archive (the output of `docker save`) into this Docker. The call reads
+    /// the stream to its end. A stream error, or an error that Docker reports, is an `Err`.
+    async fn import_image_stream(&self, _archive: ByteStream) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+    /// Add the tag `repo:tag` to a local image (by reference or ID).
+    async fn tag_image(&self, _image: &str, _repo: &str, _tag: &str) -> Result<(), DockerError> {
         Err(unsupported())
     }
 }

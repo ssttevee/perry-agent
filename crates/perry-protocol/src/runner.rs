@@ -1072,6 +1072,16 @@ pub enum RunnerRequest {
     /// The session must belong to an instance admin. Response: `update_started`, or `error`
     /// with the code `forbidden`, `conflict`, `invalid_request` or `unavailable`.
     StartUpdate { session_id: SessionId, tag: String },
+    /// Copy images from the Docker of the workspace of `session_id` into the Docker of the host
+    /// (WI-172). The session must belong to an instance admin. The archive does not go through
+    /// the link: the server reads it from the workspace container with a Docker exec. The
+    /// request waits for the end of the copy, which can take minutes. Response: `images_loaded`,
+    /// or `error` with the code `forbidden`, `invalid_request`, `not_found`, `unavailable`,
+    /// `no_space` or `failed`. An older server cannot decode it and does not answer.
+    LoadImages {
+        session_id: SessionId,
+        images: Vec<String>,
+    },
     /// The executors that the workspace of `session_id` can use (design-v6 section 6.2). The
     /// answer has no revoked executors, and shows offline ones. Response: `executors`.
     ListExecutors { session_id: SessionId },
@@ -1165,6 +1175,10 @@ pub enum RunnerResponse {
     /// The answer to `start_update`: the id of the update.
     UpdateStarted {
         update_id: String,
+    },
+    /// The answer to `load_images`: the images that are now in the Docker of the host.
+    ImagesLoaded {
+        images: Vec<crate::rest::LoadedImageInfo>,
     },
     /// The answer to `list_executors`.
     Executors {

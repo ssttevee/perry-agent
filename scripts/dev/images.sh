@@ -4,6 +4,9 @@
 #
 # Usage: scripts/dev/images.sh [options]
 #   --push           Push the images to $PERRY_DEV_REGISTRY as <registry>/perry-<name>:<tag>.
+#                    Without --push the images stay in the Docker of this workspace. The agent
+#                    tool perry_load_images copies them into the Docker of the host (no
+#                    registry). The script prints the next step at the end.
 #   --tag TAG        The image tag. Default: dev-<short git sha>, with -dirty when the
 #                    checkout has changes that are not committed.
 #   --image NAME     server, workspace, workspace-dev or executor. Repeat it for more.
@@ -139,4 +142,23 @@ done
 log "built: ${images[*]} (tag $tag)"
 if [ "$push" -eq 1 ]; then
   for i in "${images[@]}"; do log "pushed $registry/perry-$i:$tag"; done
+  log "next step: call the tool perry_update with the tag $tag"
+else
+  # The names for perry_load_images. Do not use the tag dev-latest: it moves.
+  names=()
+  for i in "${images[@]}"; do names+=("\"perry-$i:$tag\""); done
+  list="$(IFS=,; echo "${names[*]}")"
+  log "next step, in the Perry agent:"
+  log "  1. call the tool perry_load_images with images [${list//,/, }]"
+  log "  2. call the tool perry_update with the tag \"perry-server:$tag\""
+  have_server=0 have_workspace=0 have_executor=0
+  for i in "${images[@]}"; do
+    case "$i" in server) have_server=1 ;; workspace) have_workspace=1 ;; executor) have_executor=1 ;; esac
+  done
+  if [ "$have_server" -eq 0 ]; then
+    log "note: you did not build the server image. Load a perry-server image with the tag $tag first."
+  fi
+  if [ "$have_workspace" -eq 0 ] || [ "$have_executor" -eq 0 ]; then
+    log "note: perry_update needs perry-workspace:$tag and perry-executor:$tag in the Docker of the host. Build and load them too, or load images that have these names."
+  fi
 fi

@@ -43,7 +43,7 @@ pub use settings::{
 
 use crate::app::WorkspaceHost;
 use crate::db::{Db, DbError, NewUpdate, Update, UpdateState};
-use crate::docker::{ContainerInfo, ContainerSpec, DockerApi};
+use crate::docker::{ContainerInfo, ContainerSpec, DockerApi, LoadError, LoadedImage};
 
 /// How long an update may run, from its start. After this time the row is `failed`.
 pub const MAX_UPDATE_AGE: Duration = Duration::from_secs(10 * 60);
@@ -126,9 +126,15 @@ pub struct UpdateManager {
     /// Updates for which this process runs a watch.
     watching: Mutex<std::collections::HashSet<String>>,
     start_lock: tokio::sync::Mutex<()>,
+    /// One image load at a time (WI-172).
+    load_lock: tokio::sync::Mutex<()>,
     /// This manager, for the tasks that outlive a call.
     me: std::sync::Weak<Self>,
 }
+
+/// How long one image load can take. It is shorter than the wait of the runner route (45
+/// minutes), so the server answers first.
+pub const LOAD_DEADLINE: Duration = Duration::from_secs(40 * 60);
 
 /// The name of the updater container of an update.
 pub fn updater_name(id: &str) -> String {
@@ -157,7 +163,41 @@ impl UpdateManager {
             launches: Mutex::default(),
             watching: Mutex::default(),
             start_lock: tokio::sync::Mutex::new(()),
+            load_lock: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Copy images from the Docker of a workspace container into the Docker of the host
+    /// (WI-172). One load at a time: a second call gets [`LoadError::Busy`]. A load that takes
+    /// longer than [`LOAD_DEADLINE`] is stopped: the stream is dropped, so the save ends, and
+    /// the lock is free again. A caller that stops waiting (the runner has a shorter wait than
+    /// this one) never leaves a load that runs on its own for ever.
+    pub async fn load_images(
+        &self,
+        workspace_id: &str,
+        images: &[String],
+    ) -> Result<Vec<LoadedImage>, LoadError> {
+        self.load_images_within(workspace_id, images, LOAD_DEADLINE)
+            .await
+    }
+
+    async fn load_images_within(
+        &self,
+        workspace_id: &str,
+        images: &[String],
+        deadline: Duration,
+    ) -> Result<Vec<LoadedImage>, LoadError> {
+        // Check the names first, so a bad call never takes the lock.
+        crate::docker::parse_names(images)?;
+        let _guard = self.load_lock.try_lock().map_err(|_| LoadError::Busy)?;
+        let load = crate::docker::load_images(self.docker.as_ref(), workspace_id, images);
+        match tokio::time::timeout(deadline, load).await {
+            Ok(result) => result,
+            Err(_) => Err(LoadError::Failed(format!(
+                "the load did not end in {} seconds, so Perry stopped it. Docker can keep the layers that it loaded. No name of the host changed",
+                deadline.as_secs()
+            ))),
+        }
     }
 
     pub fn settings(&self) -> Result<&UpdateSettings, &str> {

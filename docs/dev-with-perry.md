@@ -82,11 +82,16 @@ Run `scripts/check-all.sh` once on each executor by hand. The first build is slo
    - macOS and Windows: `run_on` with `os=macos` and `os=windows`, command `scripts/check-all.sh`, `timeout_s` 7200.
    - Read the summary at the end of each result. Fix real failures.
 4. Ask the user before you push or merge to `main`.
-5. To try a server change on the running server, build dev images and update to them:
-   - Build: `scripts/release/images.sh --image server --image workspace --version <x.y.z-dev.n>` (add `--platform linux/amd64` for an amd64 server).
-   - Copy them to the server host with `docker save` and `docker load`, or push them to a registry.
-   - Update with the `perry_update` tool or Settings > Instance > Updates. Give the full server image name for a local image, or a tag for a registry. See `docs/install-manual.md` section 8.
+5. To try a server change on the running server, build dev images and update to them. There are two paths.
+   - **Load path (no registry).** The images stay in the Docker of the workspace container, and Perry copies them into the Docker of the host:
+     1. Build: `scripts/dev/images.sh` (without `--push`). The script prints the image names and the next step at the end. Each image gets the tag `dev-<sha>` (with `-dirty` for a tree that has changes).
+     2. Call the tool `perry_load_images` with the names that the script printed, for example `["perry-server:dev-1a2b3c4", "perry-workspace:dev-1a2b3c4", "perry-executor:dev-1a2b3c4", "perry-workspace-dev:dev-1a2b3c4"]`. Include `perry-workspace-dev` when a workspace uses it as its image override. Use the tag of the build, not `dev-latest`. The load takes some minutes for several GB.
+     3. Call the tool `perry_update` with the full server image name, for example `perry-server:dev-1a2b3c4`. Give the tag in the name: a value with no `:` and no `/` is read as a tag of a registry.
+     4. Only an instance admin can load images. The same rule is true for `perry_update`.
+   - **Registry path.** Build and push with `scripts/dev/images.sh --push`, then call `perry_update` with the tag (for example `dev-1a2b3c4`). The dev registry must be on (`docs/design-v8.md` section 5).
+   - For a release image that you built on another machine, use `docker save` and `docker load` on the host. See `docs/install-manual.md` section 8.
    - The server restarts. Your session gets a continue prompt after the restart. Read the result of the update in that prompt.
+   - Images that an executor built (with `run_on`) are in the Docker of that executor. The load path does not copy them. Build the images in the workspace container.
 6. Write the log of the work item (`## Log`, `## Follow-ups`) and set its status.
 
 ## 3. Rules that are easy to forget

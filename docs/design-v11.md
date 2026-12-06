@@ -176,7 +176,40 @@ New areas of `perry_config` (`docs/design-v10.md` section 6), with the levels of
 - `ssh_keys`: `list` (name, type, fingerprint, public key, `has_passphrase`), `generate` (`name`, `level`; no passphrase from a tool, because a passphrase in a transcript adds nothing; the answer has the public key), `delete`. No `import`: a private key never goes through a transcript. The `user` level works only in a private session of that user.
 - `dotfiles`: `list`, `read`, `write`, `delete`, like `files`, with the diff in the dialog.
 
-## 6. Work items
+## 6. Load images from a workspace into the host Docker (WI-172)
+
+### 6.1 Problem
+
+An agent that develops Perry builds the images in the Docker daemon of its workspace container (`scripts/dev/images.sh`). `perry_update` uses the Docker of the host. Design v8 section 5 moves the images through a local registry. A user does not want to run a registry. This section adds a second path with no registry.
+
+### 6.2 Decisions of WI-172
+
+- **Transport: a Docker exec of the server.** The server finds the running workspace container by its Perry labels and runs `docker image save -- <image ids>` in it (no shell, no TTY). It gives the output stream, chunk by chunk, to the image load of the host Docker (bollard `import_image_stream`). Reasons:
+  - The server already has the Docker socket and a bollard connection. There is no new endpoint, no new use of the runner token and no new runner protocol part for the archive.
+  - The archive has several GB. A runner link message has 15 MiB at most, and an HTTP route of the runner would need a second channel with a second kind of authentication.
+  - A Docker exec has a clear end: the exit code of `docker save`. A broken stream and a failed save are easy to tell apart. A route that streams has sent its headers when the save fails.
+  - It works with Docker Desktop on macOS and Windows, because the server talks to the daemon, not to a shell of the host.
+- **No memory buffer.** The reader of the exec output sends chunks over a queue of 4 entries. The load reads one chunk at a time, so a slow load slows the save. The archive is never stored on disk.
+- **Tags last.** The server saves by image ID, so the archive has no names. After the load ends, the exit code of `docker save` is 0, and each ID is in the host Docker, the server adds the names. A load that fails before this changes no name of the host. Docker keeps the layers that it loaded. The tag step has no rollback, because Docker has no atomic multi-tag call. A name that was added before a failure stays and points to a complete image.
+- **Cancel.** The load drops the stream when it fails or when the request ends. The reader task then closes the connection of the exec. `docker save` gets a closed pipe and ends. The server does not kill other processes of the container.
+- **One load at a time.** A second call gets 409.
+- **Executors.** A workspace of an executor has no Docker daemon of the workspace container. Images that `run_on` builds are in the executor Docker and are not copied. This is a limit of this item.
+- **Same checks as the update.** The route is for an instance admin. The tool works in the sessions of an instance admin, as `perry_update` does (design v8 section 7). The tool has no confirmation, as `perry_update` has none. It is not a row of the level table of design v10: it changes only images that can be removed, and `perry_update` is the step that changes the server.
+
+### 6.3 Interfaces
+
+- `POST /api/v1/admin/images/load` with `{workspace, images: [name]}`. Answer: `{images: [{name, id}]}`. Codes: 400, 403, 404, 409, 502, 503, 507.
+- Runner request `load_images {session_id, images}` and answer `images_loaded {images}` (the loopback route `POST /load-images` of the runner has the same body). The request waits up to 45 minutes. Only names and IDs go through the link. An older server cannot decode the request and does not answer, as for `ssh_unlock`.
+- The tool `perry_load_images {images: [name]}` in the Perry pi extension. It calls the route `/load-images` of the runner loopback with `node:http`, because the `fetch` of Node stops after 5 minutes without headers.
+- Name rules: `repository[:tag]` with a lowercase repository (parts separated by `/`, the first part can have a port) and a tag of `[A-Za-z0-9_.-]`. No digest. At most 16 names. A name is never given to a shell.
+- `perry_update` with the full name `perry-server:<tag>` finds `perry-workspace:<tag>` and `perry-executor:<tag>` in the host Docker, moves a dev override (`perry-workspace-dev:<old>`) to `perry-workspace-dev:<tag>`, and pulls none of them (a test covers this). A value without `:` and `/` is a tag of a registry.
+
+### 6.4 Not done
+
+- A workspace override image that is not in the host Docker only gives a warning in the server log. The rollout then tries it and keeps the old image after 120 seconds. The result message of the update says it.
+- Progress of the load in the app.
+
+## 7. Work items
 
 | Item | Content | Depends on |
 |---|---|---|
@@ -186,3 +219,4 @@ New areas of `perry_config` (`docs/design-v10.md` section 6), with the levels of
 | WI-166 | Dotfiles: server, runner, git author | – |
 | WI-167 | Dotfiles: clients | the API of 166 |
 | WI-168 | `perry_config` areas `ssh_keys` and `dotfiles` | 164, 166 |
+| WI-172 | Load images from a workspace into the host Docker | – |
