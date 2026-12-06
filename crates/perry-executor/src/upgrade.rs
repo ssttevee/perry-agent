@@ -69,15 +69,36 @@ pub enum Outcome {
 // Check and stage
 // ---------------------------------------------------------------------------------------
 
+/// Start `<path> --version`. On Linux a spawn can fail with `ETXTBSY` (text file busy) just
+/// after this process wrote the file: another thread can fork at the same time, and the
+/// child holds the write handle until its `exec`. The handle goes away at once, so try
+/// again for a short time.
+fn spawn_version(path: &Path) -> std::io::Result<std::process::Child> {
+    const ETXTBSY: i32 = 26;
+    let mut tries = 0;
+    loop {
+        let result = std::process::Command::new(path)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match result {
+            Err(e)
+                if cfg!(target_os = "linux") && e.raw_os_error() == Some(ETXTBSY) && tries < 20 =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Run `<path> --version`. It must exit with 0 and print `perry-executor <version>`. Returns
 /// the version.
 pub fn check_binary(path: &Path) -> Result<String> {
-    let mut child = std::process::Command::new(path)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    let mut child = spawn_version(path)
         .map_err(|e| Error::Upgrade(format!("cannot run {}: {e}", path.display())))?;
     let started = Instant::now();
     let status = loop {
