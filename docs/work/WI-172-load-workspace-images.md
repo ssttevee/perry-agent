@@ -1,10 +1,10 @@
 # WI-172: Load images built in a workspace into the Docker of the host
 
-- Status: todo
+- Status: in-progress
 - Wave: 59
 - Depends on: –
 - Path: `crates/perry-server` (a new admin route, `docker/`, `update/`), `crates/perry-runner`, `crates/perry-protocol`, `docker/runner/pi/perry/update.ts`, `scripts/dev/images.sh`, `docs/dev-with-perry.md`, `docs/design-v11.md` (a new section), `docs/install-manual.md` section 8
-- Branch: –
+- Branch: `ssttevee/load-workspace-images`
 
 ## Goal
 
