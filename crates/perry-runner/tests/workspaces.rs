@@ -502,3 +502,67 @@ async fn an_agent_action_names_the_session_by_the_token_and_maps_the_errors() {
     }
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn a_load_of_images_names_the_session_by_the_token_and_maps_the_errors() {
+    let fx = Fixture::new().await;
+    let (me, c) = fx.start().await;
+    *fx.answer.lock().unwrap() = Some(RunnerResponse::ImagesLoaded {
+        images: vec![perry_protocol::rest::LoadedImageInfo {
+            name: "perry-server:dev-1".into(),
+            id: "sha256:aa".into(),
+        }],
+    });
+    let (status, body) = http(
+        &c,
+        "POST",
+        "/load-images",
+        Some(json!({"images": ["perry-server:dev-1"]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body,
+        json!({"images": [{"name": "perry-server:dev-1", "id": "sha256:aa"}]})
+    );
+    // The body cannot name the session. A body without `images` fails before the server.
+    for bad in [
+        json!({"images": [], "session_id": SessionId::new()}),
+        json!({}),
+    ] {
+        let (status, body) = http(&c, "POST", "/load-images", Some(bad)).await;
+        assert_eq!(status, 400, "{body}");
+    }
+    let asked = fx.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0],
+        RunnerRequest::LoadImages {
+            session_id: me,
+            images: vec!["perry-server:dev-1".into()],
+        }
+    );
+    for (code, want_status) in [
+        ("forbidden", 403),
+        ("invalid_request", 400),
+        ("not_found", 404),
+        ("conflict", 409),
+        ("unavailable", 503),
+        ("no_space", 507),
+        ("failed", 502),
+    ] {
+        *fx.answer.lock().unwrap() = Some(RunnerResponse::Error {
+            code: code.into(),
+            message: "no".into(),
+        });
+        let (status, body) = http(
+            &c,
+            "POST",
+            "/load-images",
+            Some(json!({"images": ["perry-server:dev-1"]})),
+        )
+        .await;
+        assert_eq!(status, want_status, "{code}: {body}");
+    }
+    fx.finish().await;
+}

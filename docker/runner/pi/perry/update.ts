@@ -209,7 +209,7 @@ export function registerUpdate(pi: any) {
       "Give the image names that images.sh prints. After the load, call perry_update with the full name " +
       "of the loaded server image, for example perry-server:dev-1a2b3c4. " +
       "Only the sessions of an instance admin can use it. A load of several images takes some minutes. " +
-      "A load that fails changes no image name of the host.",
+      "A load that fails before the end changes no image name of the host.",
     parameters: PERRY_LOAD_IMAGES_PARAMETERS,
     async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined) {
       return perryLoadImages(config, params ?? {}, signal);

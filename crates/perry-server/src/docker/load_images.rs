@@ -102,24 +102,30 @@ pub fn parse_name(name: &str) -> Result<ImageName, LoadError> {
     }
     let parts: Vec<&str> = repo.split('/').collect();
     for (index, part) in parts.iter().enumerate() {
-        // The first part can be a registry with a port (digits).
         let mut part = *part;
-        if index == 0
-            && parts.len() > 1
-            && let Some((host, port)) = part.split_once(':')
-        {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(bad("the port of the registry is not valid"));
+        // The first part is a registry when it has a `.` or a `:`, or it is `localhost`. A
+        // registry can have a port (digits).
+        let registry =
+            index == 0 && parts.len() > 1 && (part.contains(['.', ':']) || part == "localhost");
+        if registry {
+            if let Some((host, port)) = part.split_once(':') {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(bad("the port of the registry is not valid"));
+                }
+                part = host;
             }
-            part = host;
-        }
-        let valid = !part.is_empty()
-            && part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && part.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-            && part.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
+            let host_ok = part.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             });
-        if !valid {
+            if !host_ok {
+                return Err(bad("the registry name is not valid"));
+            }
+        } else if !path_component_ok(part) {
             return Err(bad("the repository is not valid"));
         }
     }
@@ -128,6 +134,36 @@ pub fn parse_name(name: &str) -> Result<ImageName, LoadError> {
         repo: repo.to_owned(),
         tag: tag.to_owned(),
     })
+}
+
+/// A path component of a repository, as Docker defines it: runs of lowercase letters and
+/// digits, with one of `.`, `_`, `__` or `-` (one or more) between two runs.
+fn path_component_ok(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if bytes.is_empty() || !alnum(bytes[0]) || !alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if alnum(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !alnum(bytes[i]) {
+            i += 1;
+        }
+        let separator = &part[start..i];
+        let ok = separator == "."
+            || separator == "_"
+            || separator == "__"
+            || separator.bytes().all(|b| b == b'-');
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 /// Check the list of names.
@@ -374,11 +410,33 @@ mod tests {
             "perry;rm",
             "perry\nserver",
             "perry_server_:dev x",
+            "a..b",
+            "a._b",
+            "a___b",
+            "a-.b",
+            "a.-b",
+            "perry-/server",
+            "team/a..b:dev",
+            "perry.example.org:port/perry-server",
+            "perry.example.org:/perry-server",
+            "-perry.example.org/perry-server",
+            "perry..example.org/perry-server",
         ] {
             assert!(
                 matches!(parse_name(bad), Err(LoadError::Invalid(_))),
                 "{bad:?} must be refused"
             );
+        }
+        for good in [
+            "a.b",
+            "a_b",
+            "a__b",
+            "a-b",
+            "a---b",
+            "localhost/perry-server:dev",
+            "team/perry__server",
+        ] {
+            assert!(parse_name(good).is_ok(), "{good:?} must be accepted");
         }
         let long = "a".repeat(300);
         assert!(parse_name(&long).is_err());

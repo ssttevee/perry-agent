@@ -35,6 +35,19 @@ pub(super) struct LoadState {
     /// The tags that the host got: image, repo, tag.
     pub tags: Vec<(String, String, String)>,
     pub fail_tag: Option<String>,
+    /// The stream gives its chunks and then waits for ever (a stalled `docker save`).
+    pub stall: bool,
+    /// Set when the stream of a save is dropped.
+    pub stream_dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Sets a flag when it is dropped.
+struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Default for LoadState {
@@ -54,6 +67,8 @@ impl Default for LoadState {
             saved_ids: Vec::new(),
             tags: Vec::new(),
             fail_tag: None,
+            stall: false,
+            stream_dropped: Default::default(),
         }
     }
 }
@@ -156,8 +171,20 @@ impl FakeDocker {
                 Ok(end)
             }
         };
+        let guard = DropFlag(s.load.stream_dropped.clone());
+        let stall = s.load.stall;
+        let stdout = futures_util::stream::iter(items)
+            .chain(
+                futures_util::stream::iter(stall.then_some(()))
+                    .then(|()| std::future::pending::<Result<bytes::Bytes, DockerError>>()),
+            )
+            .map(move |item| {
+                let _keep = &guard;
+                item
+            })
+            .boxed();
         Ok(ExecStream {
-            stdout: futures_util::stream::iter(items).boxed(),
+            stdout,
             end: Box::pin(end_future),
         })
     }
@@ -445,6 +472,40 @@ async fn bad_names_are_refused_before_any_docker_call() {
         assert!(matches!(err, LoadError::Invalid(_)), "{bad:?}: {err:?}");
     }
     assert!(e.docker.state().load.commands.is_empty());
+}
+
+#[tokio::test]
+async fn a_stalled_load_stops_at_the_deadline_and_frees_the_lock() {
+    let (e, ws) = loaded_env().await;
+    e.docker.state().load.stall = true;
+    let err = e
+        .mgr
+        .load_images_within(
+            &ws,
+            &images(&["perry-server:dev-abc"]),
+            std::time::Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+    let LoadError::Failed(text) = err else {
+        panic!("wrong error: {err:?}");
+    };
+    assert!(text.contains("did not end"), "{text}");
+    let s = e.docker.state();
+    // The stream is dropped, so the save ends. No name changed.
+    assert!(
+        s.load
+            .stream_dropped
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert!(s.load.tags.is_empty());
+    drop(s);
+    // The lock is free: the next load works.
+    e.docker.state().load.stall = false;
+    e.mgr
+        .load_images(&ws, &images(&["perry-server:dev-abc"]))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

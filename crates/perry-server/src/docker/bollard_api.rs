@@ -568,7 +568,13 @@ impl DockerApi for BollardDocker {
         tokio::spawn(async move {
             let mut stderr = Vec::new();
             let mut failed = None;
-            while let Some(item) = output.next().await {
+            loop {
+                // Also stop when the consumer is gone while the command writes nothing.
+                let item = tokio::select! {
+                    () = tx.closed() => return,
+                    item = output.next() => item,
+                };
+                let Some(item) = item else { break };
                 match item {
                     Ok(LogOutput::StdOut { message }) => {
                         if tx.send(Ok(message)).await.is_err() {

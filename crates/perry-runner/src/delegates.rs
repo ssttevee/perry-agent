@@ -1025,6 +1025,7 @@ impl Delegates {
                     "forbidden" => StatusCode::FORBIDDEN,
                     "invalid_request" => StatusCode::BAD_REQUEST,
                     "not_found" => StatusCode::NOT_FOUND,
+                    "conflict" => StatusCode::CONFLICT,
                     "no_space" => StatusCode::INSUFFICIENT_STORAGE,
                     "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::BAD_GATEWAY,

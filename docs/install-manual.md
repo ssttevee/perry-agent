@@ -245,7 +245,8 @@ An agent in a Perry workspace builds the images in the Docker daemon of its work
 - `POST /api/v1/admin/images/load` with `{"workspace": "<workspace id>", "images": ["perry-server:dev1", "perry-workspace:dev1"]}`. Only an instance admin can call it. The call answers when the copy has ended, with the names and the image IDs of the host.
 - The `perry_load_images` tool of the agent makes the same call for the workspace of its session.
 - The server runs `docker image save` in the workspace container (a Docker exec) and gives the output to the Docker of the host as a stream. The server needs the Docker socket, as for the workspaces. The workspace container must run and have its own Docker (the default image has).
-- The names get tags in the host only after the whole copy has worked. A copy that fails changes no name of the host. Docker can keep the layers that it loaded.
+- The names get tags in the host only after the whole copy has worked. A copy that fails before this step changes no name of the host. Docker can keep the layers that it loaded. If a tag call fails (this is rare), the names that Perry added before it stay, and they point to complete images.
+- A load that takes longer than 40 minutes is stopped, and the next load can start.
 - Errors: 400 for a bad name (use lowercase `repository:tag`, no digest), 404 for an image that is not in the workspace Docker or an unknown workspace, 409 when another load runs, 503 when the workspace container does not run, 502 with the Docker error for a broken stream or a failed load, 507 when the host has no space.
 - Then update with the full name, as in "Update to a local image": for example `perry-server:dev1`. Load the workspace and executor images with the same tag too.
 - A server that runs the host Docker in a VM (Docker Desktop) needs space in the VM for the images. Check it before a load of several GB.
