@@ -127,12 +127,12 @@ pub async fn update(
         return Err(ApiErr::bad_request("name must not be empty"));
     }
     // The image and the limits decide what runs on the host. Only an instance admin changes them.
+    let is_admin = st
+        .db
+        .can(&user.user_id, Action::EditGlobalConfig, None)
+        .await?;
     let overrides = if changes_overrides {
-        if !st
-            .db
-            .can(&user.user_id, Action::EditGlobalConfig, None)
-            .await?
-        {
+        if !is_admin {
             return Err(ApiErr::forbidden(
                 "only an instance admin can change the image or the resource limits",
             ));
@@ -141,6 +141,28 @@ pub async fn update(
     } else {
         None
     };
+    // A new image must be on the host before it is saved. Else the next recreate removes the
+    // old container and cannot create the new one (WI-169). Only an instance admin can make
+    // the host pull an image.
+    let new_override = overrides
+        .as_ref()
+        .and_then(|(image, _, _)| image.clone().flatten())
+        .filter(|i| row.image_override.as_ref() != Some(i));
+    let new_runner_image = req
+        .runner_image
+        .as_deref()
+        .map(str::trim)
+        .filter(|i| !i.is_empty() && row.runner_image.as_deref() != Some(*i))
+        .map(str::to_owned);
+    for image in new_override.iter().chain(new_runner_image.iter()) {
+        if let Err(err) = st.hooks.check_image(image, is_admin).await {
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                "image_unavailable",
+                format!("cannot use the image {image}: {err}"),
+            ));
+        }
+    }
     if req.name.is_some()
         || req.runner_image.is_some()
         || req.auto_continue.is_some()
