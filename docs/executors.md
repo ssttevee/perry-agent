@@ -188,7 +188,14 @@ If you use a service, run `install` again after a change, so that the service ge
    perry-executor.exe install --url <server> --token <token> --shell '"C:\Program Files\Git\bin\bash.exe" -lc'
    ```
    Or set `shell` in `config.toml` to the same value. Use a TOML literal string (single quotes), so that the backslashes stay as they are: `shell = '"C:\Program Files\Git\bin\bash.exe" -lc'`. The program can be in double quotes, because the path has spaces. A command in `run_on` is then a bash command line, and the same `scripts/check-all.sh` line works on all OSes. `perry-executor doctor --dev` checks the tools through this shell.
-6. Run `perry-executor doctor --dev` from PowerShell.
+6. The environment settings of the server can give build variables that are for the workspace container, for example `RUSTC_WRAPPER=sccache`. A machine without that tool then fails each cargo call with `could not execute process sccache ... program not found`. Install the tool, or set an empty value in the `[env]` table of `config.toml` (an empty `RUSTC_WRAPPER` turns the wrapper off):
+   ```toml
+   [env]
+   RUSTC_WRAPPER = ''
+   ```
+   This applies to macOS and Linux executors too.
+7. Restart the executor after a change of `config.toml` (log off and on, or end and run the Scheduled Task `gg.perry.executor`). Do not stop the task from a `run_on` command: the command runs in the executor, and the stop ends it too.
+8. Run `perry-executor doctor --dev` from PowerShell. It shows `shell: ...bash.exe` and the `[env]` keys.
 
 Notes for Windows:
 
