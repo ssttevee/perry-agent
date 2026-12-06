@@ -843,8 +843,16 @@ async fn the_acting_user_unlocks_a_workspace_key_with_a_password_dialog() {
             .unwrap()
             .contains("does not store")
     );
-    // The status shows that the session waits.
-    let status = h.db.get_session(&session).await.unwrap().unwrap().status;
+    // The status shows that the session waits. The server sets it after it sends the dialog,
+    // so wait for it.
+    let mut status = crate::db::SessionStatus::Idle;
+    for _ in 0..400 {
+        status = h.db.get_session(&session).await.unwrap().unwrap().status;
+        if status == crate::db::SessionStatus::WaitingUi {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     assert_eq!(status, crate::db::SessionStatus::WaitingUi);
     // Another user cannot answer, and the dialog stays open.
     let (st, _) = h
