@@ -630,9 +630,8 @@ async fn stats_event_records_usage_of_the_session() {
 
     // The list shows the same values.
     let (_, list) = h.get(&alice, &format!("/workspaces/{ws}/sessions")).await;
-    let row = list
+    let row = list["items"]
         .as_array()
-        .or_else(|| list["sessions"].as_array())
         .unwrap()
         .iter()
         .find(|x| x["id"] == s.as_str())
@@ -640,8 +639,12 @@ async fn stats_event_records_usage_of_the_session() {
     assert_eq!(row["tokens_out"], 30);
 
     // An event of the runner of another workspace is ignored.
-    h.emit(send(WorkspaceId::new(), 5, stats(900, 900, 9.0)))
-        .await;
+    h.emit(send(
+        wid(&uuid::Uuid::now_v7().to_string()),
+        5,
+        stats(900, 900, 9.0),
+    ))
+    .await;
     let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
     assert_eq!(v["tokens_out"], 30);
 }
