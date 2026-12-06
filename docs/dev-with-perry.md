@@ -13,8 +13,29 @@ Use any install mode: the Compose stack (`deploy/README.md`) or one container (`
 1. Make a workspace, for example "Perry dev". Give it enough resources for a Rust build (6 CPUs and 12 GB of memory work).
 2. Add the project `https://github.com/ssttevee/perry-agent.git`, branch `main`.
 3. Give the workspace access to GitHub. Do one of these:
+   - Add an SSH key (`docs/design-v11.md` section 3) and add its public key to GitHub. An instance or workspace key works in all sessions. A key under Settings > Account works only in the private sessions of that user. Then add a dotfile `.gitconfig` (section 4 of the same design) that sends pushes over SSH:
+
+     ```ini
+     [url "git@github.com:"]
+         pushInsteadOf = https://github.com/
+     ```
+
+     Use `pushInsteadOf`, not `insteadOf`: the runner fetches the project itself, and those fetches do not use the SSH agent.
    - Open a terminal tab and run `gh auth login`. The login stays in `/ws/.config/gh`.
    - Add the secret `git.github.com` (Settings > workspace > Secrets) with a token.
+
+   To sign commits with the same SSH key, add this to the dotfile. Add the public key to GitHub a second time, as a "Signing Key". A key with a passphrase cannot sign until an ssh call has unlocked it (WI-171).
+
+   ```ini
+   [gpg]
+       format = ssh
+   [user]
+       signingkey = key::ssh-ed25519 AAAA...
+   [commit]
+       gpgsign = true
+   ```
+
+   Rules that are only for your setup (host names for a privacy check, how to split work into sessions) can go in a workspace `AGENTS.md` (Settings > workspace > Config files). Pi reads it in each session, and it is not in the repository.
 4. Add a model key: Settings > workspace > Secrets, kind "API key (provider.<name>)", for example `provider.anthropic`. A built-in provider (for example `openai` or `anthropic`) needs only this key. Pi has its models and their metadata, so you add no model and no provider entry. A subscription login with pi in a terminal tab also works.
 5. To use a custom model endpoint (for example a local OpenAI-compatible server), add a model provider: Settings > workspace > Model providers > "Add a provider".
    - The models of a new provider come from the endpoint ("Discover from the endpoint", the default). Perry asks `GET <base URL>/models` each time a session starts, and a pi model picker refresh asks it again (at most once in five minutes). You do not list or track the models. "List by hand" writes each model into `models.json`, as before.
