@@ -793,6 +793,36 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
+    /// Set the usage totals of a session to the absolute values that pi reports.
+    ///
+    /// Returns the new row only when a value changed (a replay changes nothing and does not
+    /// raise `rev`). A change sets `last_activity_at`. It does not change `activity_rev`. A
+    /// snapshot with only zeros never replaces non-zero totals: the totals of a session file
+    /// only grow, so such a snapshot comes from an empty or a failed read.
+    pub async fn set_session_usage(
+        &self,
+        id: &str,
+        cost_usd: f64,
+        tokens_in: i64,
+        tokens_out: i64,
+    ) -> Result<Option<Session>> {
+        Ok(sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, cost_usd = ?1, tokens_in = ?2, tokens_out = ?3,
+                last_activity_at = ?4
+             WHERE id = ?5
+               AND (cost_usd != ?1 OR tokens_in != ?2 OR tokens_out != ?3)
+               AND NOT (?1 = 0 AND ?2 = 0 AND ?3 = 0)
+             RETURNING *",
+        )
+        .bind(cost_usd)
+        .bind(tokens_in)
+        .bind(tokens_out)
+        .bind(now())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// Archive a session (idempotent).
     pub async fn archive_session(&self, id: &str) -> Result<Session> {
         sqlx::query_as(

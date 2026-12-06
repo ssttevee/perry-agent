@@ -516,6 +516,7 @@ impl AppState {
                 event,
             } => {
                 let run_ended = event.get("type").and_then(|v| v.as_str()) == Some("agent_end");
+                let usage = super::pi_parity::usage_of_event(&event);
                 self.parity.observe(session_id, &event);
                 // A thread links message of the session means the links are delivered (WI-072).
                 let delivered = super::links::delivered_links_id(&event);
@@ -536,6 +537,23 @@ impl AppState {
                         .is_some()
                 {
                     super::links::mark_delivered(self, &session_id.to_string(), &delivery_id).await;
+                }
+                if let Some((cost, tokens_in, tokens_out)) = usage
+                    && self
+                        .runner_session(workspace_id, session_id)
+                        .await
+                        .is_some()
+                {
+                    // The totals are absolute, so a replay changes nothing.
+                    match self
+                        .db
+                        .set_session_usage(&session_id.to_string(), cost, tokens_in, tokens_out)
+                        .await
+                    {
+                        Ok(Some(row)) => self.publish_session_updated(&row).await,
+                        Ok(None) | Err(DbError::NotFound) => {}
+                        Err(err) => tracing::error!(%err, "cannot record the usage"),
+                    }
                 }
                 if run_ended
                     && self
