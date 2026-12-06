@@ -16,8 +16,8 @@ use bollard::query_parameters::{
 };
 
 use super::api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperResult, HelperSpec, Labels,
-    VolumeInfo, VolumeSpec, WsMount,
+    ByteStream, ContainerInfo, ContainerSpec, DockerApi, DockerError, EXEC_TEXT_LIMIT, ExecEnd,
+    ExecOutput, ExecStream, HelperResult, HelperSpec, Labels, VolumeInfo, VolumeSpec, WsMount,
 };
 
 /// Docker access through the local socket (or `DOCKER_HOST`).
@@ -526,6 +526,187 @@ impl DockerApi for BollardDocker {
             tracing::warn!(helper = %spec.name, error = %e, "cannot remove the helper container");
         }
         result
+    }
+
+    async fn exec_collect(
+        &self,
+        container: &str,
+        command: &[String],
+    ) -> Result<ExecOutput, DockerError> {
+        use bollard::container::LogOutput;
+        use futures_util::StreamExt;
+        let (exec_id, mut output) = self.start_exec(container, command).await?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        while let Some(item) = output.next().await {
+            match item.map_err(map_err)? {
+                LogOutput::StdOut { message } => push_bounded(&mut stdout, &message),
+                LogOutput::StdErr { message } => push_bounded(&mut stderr, &message),
+                _ => {}
+            }
+        }
+        let end = self.exec_end(&exec_id, stderr).await?;
+        Ok(ExecOutput {
+            end,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        })
+    }
+
+    async fn exec_stream(
+        &self,
+        container: &str,
+        command: &[String],
+    ) -> Result<ExecStream, DockerError> {
+        use bollard::container::LogOutput;
+        use futures_util::StreamExt;
+        let (exec_id, mut output) = self.start_exec(container, command).await?;
+        // A small queue: the reader waits when the consumer is slow, so the archive is never
+        // piled up in memory.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, DockerError>>(4);
+        let (end_tx, end_rx) = tokio::sync::oneshot::channel();
+        let docker = self.clone();
+        tokio::spawn(async move {
+            let mut stderr = Vec::new();
+            let mut failed = None;
+            while let Some(item) = output.next().await {
+                match item {
+                    Ok(LogOutput::StdOut { message }) => {
+                        if tx.send(Ok(message)).await.is_err() {
+                            // The consumer is gone. Drop the connection: the command gets a
+                            // closed pipe and ends.
+                            return;
+                        }
+                    }
+                    Ok(LogOutput::StdErr { message }) => push_bounded(&mut stderr, &message),
+                    Ok(_) => {}
+                    Err(e) => {
+                        let e = map_err(e);
+                        let _ = tx.send(Err(DockerError::Other(e.to_string()))).await;
+                        failed = Some(e);
+                        break;
+                    }
+                }
+            }
+            // Close the stream before the end is read.
+            drop(tx);
+            let end = match failed {
+                Some(e) => Err(e),
+                None => docker.exec_end(&exec_id, stderr).await,
+            };
+            let _ = end_tx.send(end);
+        });
+        let stdout = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed();
+        let end = futures_util::FutureExt::boxed(async move {
+            end_rx.await.unwrap_or_else(|_| {
+                Err(DockerError::Other(
+                    "the exec reader stopped before the command ended".to_owned(),
+                ))
+            })
+        });
+        Ok(ExecStream { stdout, end })
+    }
+
+    async fn import_image_stream(&self, archive: ByteStream) -> Result<(), DockerError> {
+        use futures_util::StreamExt;
+        let options = bollard::query_parameters::ImportImageOptionsBuilder::default()
+            .quiet(true)
+            .build();
+        let mut answers = Box::pin(self.docker.import_image_stream(options, archive, None));
+        while let Some(item) = answers.next().await {
+            item.map_err(map_err)?;
+        }
+        Ok(())
+    }
+
+    async fn tag_image(&self, image: &str, repo: &str, tag: &str) -> Result<(), DockerError> {
+        let options = bollard::query_parameters::TagImageOptionsBuilder::default()
+            .repo(repo)
+            .tag(tag)
+            .build();
+        self.docker
+            .tag_image(image, Some(options))
+            .await
+            .map_err(map_err)
+    }
+}
+
+/// Append to a buffer. Keep the last [`EXEC_TEXT_LIMIT`] bytes only.
+fn push_bounded(buffer: &mut Vec<u8>, more: &[u8]) {
+    buffer.extend_from_slice(more);
+    if buffer.len() > EXEC_TEXT_LIMIT {
+        let cut = buffer.len() - EXEC_TEXT_LIMIT;
+        buffer.drain(..cut);
+    }
+}
+
+impl BollardDocker {
+    /// Create an exec (no TTY, no shell, the Docker socket of the container) and start it
+    /// attached. Returns the exec id and the output stream.
+    async fn start_exec(
+        &self,
+        container: &str,
+        command: &[String],
+    ) -> Result<
+        (
+            String,
+            std::pin::Pin<
+                Box<dyn futures_util::Stream<Item = Result<bollard::container::LogOutput, Error>> + Send>,
+            >,
+        ),
+        DockerError,
+    > {
+        use bollard::exec::{StartExecOptions, StartExecResults};
+        let config = bollard::models::ExecConfig {
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            attach_stdin: Some(false),
+            tty: Some(false),
+            // The Docker CLI of the container must use the daemon of the container.
+            env: Some(vec![
+                "DOCKER_HOST=unix:///var/run/docker.sock".to_owned(),
+                "DOCKER_CONTEXT=default".to_owned(),
+            ]),
+            cmd: Some(command.to_vec()),
+            ..Default::default()
+        };
+        let exec = self
+            .docker
+            .create_exec(container, config)
+            .await
+            .map_err(map_err)?;
+        let options = StartExecOptions {
+            detach: false,
+            tty: false,
+            output_capacity: Some(256 * 1024),
+        };
+        match self
+            .docker
+            .start_exec(&exec.id, Some(options))
+            .await
+            .map_err(map_err)?
+        {
+            StartExecResults::Attached { output, .. } => Ok((exec.id, output)),
+            StartExecResults::Detached => Err(DockerError::Other(
+                "Docker started the exec detached".to_owned(),
+            )),
+        }
+    }
+
+    /// The exit code of an exec that has ended. Docker can need a moment to set it.
+    async fn exec_end(&self, exec_id: &str, stderr: Vec<u8>) -> Result<ExecEnd, DockerError> {
+        let mut exit_code = None;
+        for _ in 0..20 {
+            let info = self.docker.inspect_exec(exec_id).await.map_err(map_err)?;
+            if info.running != Some(true) {
+                exit_code = info.exit_code;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Ok(ExecEnd {
+            exit_code,
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
     }
 }
 

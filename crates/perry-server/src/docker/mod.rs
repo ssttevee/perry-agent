@@ -29,8 +29,8 @@ mod tests;
 use serde::Deserialize;
 
 pub use api::{
-    ContainerInfo, ContainerSpec, DockerApi, DockerError, HelperResult, HelperSpec, Labels,
-    VolumeInfo, VolumeSpec, WsMount,
+    ByteStream, ContainerInfo, ContainerSpec, DockerApi, DockerError, EXEC_TEXT_LIMIT, ExecEnd,
+    ExecOutput, ExecStream, HelperResult, HelperSpec, Labels, VolumeInfo, VolumeSpec, WsMount,
 };
 pub use bollard_api::BollardDocker;
 pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
