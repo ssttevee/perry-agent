@@ -612,16 +612,28 @@ impl DockerApi for BollardDocker {
         Ok(ExecStream { stdout, end })
     }
 
-    async fn import_image_stream(&self, archive: ByteStream) -> Result<(), DockerError> {
+    async fn import_image_stream(&self, archive: ByteStream) -> Result<Vec<String>, DockerError> {
         use futures_util::StreamExt;
-        let options = bollard::query_parameters::ImportImageOptionsBuilder::default()
-            .quiet(true)
-            .build();
+        // No `quiet`: it is only for the progress, but the answer text is what we need.
+        let options = bollard::query_parameters::ImportImageOptionsBuilder::default().build();
         let mut answers = Box::pin(self.docker.import_image_stream(options, archive, None));
+        let mut text = String::new();
         while let Some(item) = answers.next().await {
-            item.map_err(map_err)?;
+            let info = item.map_err(map_err)?;
+            if let Some(detail) = info.error_detail {
+                return Err(DockerError::Other(
+                    detail
+                        .message
+                        .unwrap_or_else(|| "the host Docker reported an error".to_owned()),
+                ));
+            }
+            if let Some(stream) = info.stream
+                && text.len() < LOAD_TEXT_LIMIT
+            {
+                text.push_str(&stream);
+            }
         }
-        Ok(())
+        Ok(parse_loaded_ids(&text))
     }
 
     async fn tag_image(&self, image: &str, repo: &str, tag: &str) -> Result<(), DockerError> {
@@ -634,6 +646,19 @@ impl DockerApi for BollardDocker {
             .await
             .map_err(map_err)
     }
+}
+
+/// The most text of the load answer that we keep.
+const LOAD_TEXT_LIMIT: usize = 64 * 1024;
+
+/// The image IDs in the text of a load answer: the lines `Loaded image ID: sha256:...`. Other
+/// lines (for example `Loaded image: name:tag`) are not IDs and are ignored.
+fn parse_loaded_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("Loaded image ID:"))
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 /// Append to a buffer. Keep the last [`EXEC_TEXT_LIMIT`] bytes only.
@@ -775,5 +800,26 @@ mod host_config_tests {
         let hc = host_config(&spec(ResourceLimits::default()));
         assert_eq!(hc.nano_cpus, None);
         assert_eq!(hc.memory, None);
+    }
+}
+
+#[cfg(test)]
+mod load_answer_tests {
+    use super::parse_loaded_ids;
+
+    #[test]
+    fn only_the_id_lines_of_a_load_answer_are_ids() {
+        assert_eq!(
+            parse_loaded_ids("Loaded image ID: sha256:abc\n"),
+            vec!["sha256:abc"]
+        );
+        assert_eq!(
+            parse_loaded_ids(
+                "Loaded image: name:tag\nLoaded image ID: sha256:d2\nLoaded image ID: sha256:e3\n"
+            ),
+            vec!["sha256:d2", "sha256:e3"]
+        );
+        assert!(parse_loaded_ids("Loaded image: name:tag\n").is_empty());
+        assert!(parse_loaded_ids("").is_empty());
     }
 }

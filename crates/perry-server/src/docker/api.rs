@@ -305,7 +305,10 @@ pub trait DockerApi: Send + Sync {
     }
     /// Load an image archive (the output of `docker save`) into this Docker. The call reads
     /// the stream to its end. A stream error, or an error that Docker reports, is an `Err`.
-    async fn import_image_stream(&self, _archive: ByteStream) -> Result<(), DockerError> {
+    /// It returns the IDs that Docker reports as loaded (`Loaded image ID: sha256:...`), in
+    /// the order of the answer. These IDs can differ from the IDs of the Docker that made the
+    /// archive, because the two Docker daemons can use different image stores.
+    async fn import_image_stream(&self, _archive: ByteStream) -> Result<Vec<String>, DockerError> {
         Err(unsupported())
     }
     /// Add the tag `repo:tag` to a local image (by reference or ID).

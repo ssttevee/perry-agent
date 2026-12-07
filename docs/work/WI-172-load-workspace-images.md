@@ -60,6 +60,8 @@ Orchestrator (2026-12-06): checks of the merge `82f4d102`.
 - Linux, in a Perry workspace container (dev image): all steps pass except one executor test, `without_a_running_executor_the_swap_is_direct`, that failed with `ETXTBSY`. This was a race in `check_binary` of the executor (not in this item). Fixed in `01ff496f` (the spawn tries again on `ETXTBSY`); the upgrade tests then passed 8 times in the container.
 - Windows: all checks passed, including the `ui/` steps.
 
+Fix (image IDs of two stores). In production the workspace Docker uses the containerd image store (`.Id` is the digest of the image index), and the host uses the classic store (the ID is the config digest). So the host never had the ID of the workspace, and the load failed with "the archive did not contain the image". Now `load_images` saves and loads one archive for each distinct image, and takes the host ID from the one `Loaded image ID:` line of the load answer. `DockerApi::import_image_stream` returns the reported IDs, and the `quiet` option is off. An answer with no ID, or with more than one ID, is an error and nothing is tagged. The names get the IDs of the host, and `LoadedImage.id` is the host ID. The fake Docker now gives other IDs to the host. Planned with and reviewed by `gpt-6.1-terra`. Shared layers are sent once for each archive; this costs some time, not space.
+
 ## Follow-ups
 
 - Tell the agent when a workspace override image (for example `perry-workspace-dev:<tag>`) is not in the host Docker. Today the update logs a warning, the rollout fails after 120 seconds, and the workspace keeps its old image. A check in the update start could name the missing image at once.
