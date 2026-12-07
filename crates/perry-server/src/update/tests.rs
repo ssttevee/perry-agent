@@ -145,7 +145,7 @@ impl DockerApi for FakeDocker {
     async fn import_image_stream(
         &self,
         archive: crate::docker::ByteStream,
-    ) -> Result<(), DockerError> {
+    ) -> Result<Vec<String>, DockerError> {
         self.load_import(archive).await
     }
     async fn tag_image(&self, image: &str, repo: &str, tag: &str) -> Result<(), DockerError> {

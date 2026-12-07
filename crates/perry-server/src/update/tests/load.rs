@@ -21,8 +21,10 @@ pub(super) struct LoadState {
     pub break_after: Option<usize>,
     /// The host load fails with this text after it read the stream.
     pub import_fail: Option<String>,
-    /// The archive does not hold this image ID.
+    /// The load answer has no image ID for this workspace image ID.
     pub archive_misses: Option<String>,
+    /// The load answer has these lines for every image (instead of the real one).
+    pub answer_override: Option<Vec<String>>,
     /// The sizes of the chunks that the host load read, one by one.
     pub import_chunk_sizes: Vec<usize>,
     /// How many times `docker save` started and how many times the host load ran.
@@ -30,7 +32,7 @@ pub(super) struct LoadState {
     pub imports: usize,
     /// All commands that ran in the container.
     pub commands: Vec<Vec<String>>,
-    /// The image IDs of the last save command.
+    /// The image IDs of all save commands, in order.
     pub saved_ids: Vec<String>,
     /// The tags that the host got: image, repo, tag.
     pub tags: Vec<(String, String, String)>,
@@ -60,6 +62,7 @@ impl Default for LoadState {
             break_after: None,
             import_fail: None,
             archive_misses: None,
+            answer_override: None,
             import_chunk_sizes: Vec::new(),
             saves: 0,
             imports: 0,
@@ -135,7 +138,7 @@ impl FakeDocker {
         s.load.commands.push(command.to_vec());
         assert_eq!(&command[..4], ["docker", "image", "save", "--"]);
         s.load.saves += 1;
-        s.load.saved_ids = command[4..].to_vec();
+        s.load.saved_ids.extend(command[4..].iter().cloned());
         let break_after = s.load.break_after;
         let chunks: Vec<Result<bytes::Bytes, DockerError>> = s
             .load
@@ -189,7 +192,10 @@ impl FakeDocker {
         })
     }
 
-    pub(super) async fn load_import(&self, mut archive: ByteStream) -> Result<(), DockerError> {
+    pub(super) async fn load_import(
+        &self,
+        mut archive: ByteStream,
+    ) -> Result<Vec<String>, DockerError> {
         let mut sizes = Vec::new();
         let mut failed = None;
         while let Some(item) = archive.next().await {
@@ -203,21 +209,25 @@ impl FakeDocker {
         }
         let mut s = self.state();
         s.load.imports += 1;
-        s.load.import_chunk_sizes = sizes;
+        s.load.import_chunk_sizes.extend(sizes);
         if let Some(e) = failed {
             return Err(e);
         }
         if let Some(text) = s.load.import_fail.clone() {
             return Err(DockerError::Other(text));
         }
-        // The images of the archive are now in the host, without a name.
-        let ids = s.load.saved_ids.clone();
-        for id in ids {
-            if s.load.archive_misses.as_deref() != Some(id.as_str()) {
-                s.local.insert(id.clone(), id);
-            }
+        // The image of the archive is now in the host, without a name. The host uses its own
+        // ID (as a classic store does), which is not the ID of the workspace daemon.
+        let id = s.load.saved_ids.last().cloned().unwrap_or_default();
+        if let Some(lines) = s.load.answer_override.clone() {
+            return Ok(lines);
         }
-        Ok(())
+        if s.load.archive_misses.as_deref() == Some(id.as_str()) {
+            return Ok(vec![]);
+        }
+        let host_id = host_id_of(&id);
+        s.local.insert(host_id.clone(), host_id.clone());
+        Ok(vec![host_id])
     }
 
     pub(super) fn load_tag(&self, image: &str, repo: &str, tag: &str) -> Result<(), DockerError> {
@@ -232,6 +242,11 @@ impl FakeDocker {
         s.local.insert(format!("{repo}:{tag}"), id);
         Ok(())
     }
+}
+
+/// The ID that the fake host gives to an image of the workspace daemon.
+pub(super) fn host_id_of(workspace_id: &str) -> String {
+    format!("sha256:host-{}", workspace_id.trim_start_matches("sha256:"))
 }
 
 /// Put a running workspace container into the fake Docker.
@@ -311,32 +326,33 @@ async fn a_load_streams_the_archive_and_tags_after_the_end() {
             .map(|i| (i.name.as_str(), i.id.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("perry-server:dev-abc", "sha256:server"),
-            ("perry-workspace:dev-abc", "sha256:workspace"),
-            ("perry-workspace-dev:dev-abc", "sha256:workspace"),
+            ("perry-server:dev-abc", "sha256:host-server"),
+            ("perry-workspace:dev-abc", "sha256:host-workspace"),
+            ("perry-workspace-dev:dev-abc", "sha256:host-workspace"),
         ]
     );
     let s = e.docker.state();
-    // The archive holds each ID once, and the save has IDs, not names.
+    // One archive for each distinct ID (so the host answer has one ID), by ID, not by name.
     assert_eq!(s.load.saved_ids, vec!["sha256:server", "sha256:workspace"]);
     // The host read the chunks one by one. It never got one big buffer.
-    assert_eq!(s.load.import_chunk_sizes, vec![10, 20, 30]);
-    // The names came after the load, by ID.
+    assert_eq!(s.load.import_chunk_sizes, vec![10, 20, 30, 10, 20, 30]);
+    assert_eq!((s.load.saves, s.load.imports), (2, 2));
+    // The names came after the load, by the ID of the host (not the ID of the workspace).
     assert_eq!(
         s.load.tags,
         vec![
             (
-                "sha256:server".into(),
+                "sha256:host-server".into(),
                 "perry-server".into(),
                 "dev-abc".into()
             ),
             (
-                "sha256:workspace".into(),
+                "sha256:host-workspace".into(),
                 "perry-workspace".into(),
                 "dev-abc".into()
             ),
             (
-                "sha256:workspace".into(),
+                "sha256:host-workspace".into(),
                 "perry-workspace-dev".into(),
                 "dev-abc".into()
             ),
@@ -420,7 +436,7 @@ async fn a_host_without_space_is_reported_as_no_space() {
 }
 
 #[tokio::test]
-async fn an_archive_without_the_image_fails_before_the_names() {
+async fn an_answer_without_an_image_id_fails_before_the_names() {
     let (e, ws) = loaded_env().await;
     e.docker.state().load.archive_misses = Some("sha256:workspace".into());
     let err = e
@@ -434,9 +450,37 @@ async fn an_archive_without_the_image_fails_before_the_names() {
     let LoadError::Failed(text) = err else {
         panic!("wrong error: {err:?}");
     };
-    assert!(text.contains("did not contain the image of perry-workspace:dev-abc"));
+    assert!(text.contains("did not report an image ID"), "{text}");
+    assert!(text.contains("sha256:workspace"), "{text}");
     // Not one name changed, also not the name of the image that did load.
     assert!(e.docker.state().load.tags.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_with_two_image_ids_is_refused() {
+    let (e, ws) = loaded_env().await;
+    e.docker.state().load.answer_override = Some(vec!["sha256:a".into(), "sha256:b".into()]);
+    let err = e
+        .mgr
+        .load_images(&ws, &images(&["perry-server:dev-abc"]))
+        .await
+        .unwrap_err();
+    let LoadError::Failed(text) = err else {
+        panic!("wrong error: {err:?}");
+    };
+    assert!(text.contains("unexpected answer"), "{text}");
+    assert!(e.docker.state().load.tags.is_empty());
+}
+
+#[tokio::test]
+async fn a_second_load_that_fails_leaves_no_name_of_the_first() {
+    let (e, ws) = loaded_env().await;
+    e.docker.state().load.archive_misses = Some("sha256:workspace".into());
+    let names = images(&["perry-server:dev-abc", "perry-workspace:dev-abc"]);
+    assert!(e.mgr.load_images(&ws, &names).await.is_err());
+    let s = e.docker.state();
+    assert_eq!((s.load.saves, s.load.imports), (2, 2));
+    assert!(s.load.tags.is_empty());
 }
 
 #[tokio::test]
@@ -563,7 +607,7 @@ mod route {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             body,
-            json!({"images": [{"name": "perry-server:dev-abc", "id": "sha256:server"}]})
+            json!({"images": [{"name": "perry-server:dev-abc", "id": "sha256:host-server"}]})
         );
         assert_eq!(a.env.docker.state().load.tags.len(), 1);
     }
@@ -685,7 +729,7 @@ mod runner {
         match run(&state, w, s, images(&["perry-server:dev-abc"])).await {
             RunnerResponse::ImagesLoaded { images } => {
                 assert_eq!(images.len(), 1);
-                assert_eq!(images[0].id, "sha256:server");
+                assert_eq!(images[0].id, "sha256:host-server");
             }
             other => panic!("wrong answer: {other:?}"),
         }

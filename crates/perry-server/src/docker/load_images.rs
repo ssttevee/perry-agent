@@ -10,10 +10,13 @@
 //!
 //! 1. Check the names. Find the running workspace container by its Perry labels.
 //! 2. Resolve each name to an image ID in the daemon of the container.
-//! 3. Save the IDs (not the names), so the archive has no tags. The host Docker loads the
-//!    layers and the images without a name.
-//! 4. Check that `docker save` ended with the exit code 0, and that each ID is in the host.
-//! 5. Only now add the requested names to the images of the host.
+//! 3. Save each distinct ID (not the names) in its own archive, so the archive has no tags.
+//!    The host Docker loads the layers and the image without a name.
+//! 4. Check that `docker save` ended with the exit code 0. Take the image ID from the load
+//!    answer of the host (`Loaded image ID: ...`). The workspace daemon and the host can use
+//!    different image stores (containerd or classic), so the ID in the host can differ from
+//!    the ID in the workspace. The answer must have exactly one ID, or the load fails.
+//! 5. Only now add the requested names to the images of the host, by the IDs of the host.
 //!
 //! A load that fails before step 5 changes nothing on the host, except the layers that Docker
 //! keeps. Step 5 has no rollback: Docker has no atomic multi-tag call. A tag that was added
@@ -298,55 +301,35 @@ pub async fn load_images(
     for name in &names {
         ids.push(resolve(docker, &container, name).await?);
     }
-    // One archive with each image once.
+    // One archive for each image, once. One archive means one answer of the host with one
+    // image ID, so the ID of the host is clear. (The IDs of the workspace daemon and of the
+    // host can differ, because the two daemons can use different image stores.)
     let mut unique: Vec<String> = Vec::new();
     for id in &ids {
         if !unique.contains(id) {
             unique.push(id.clone());
         }
     }
-
-    let command: Vec<String> = ["docker", "image", "save", "--"]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(unique.iter().cloned())
-        .collect();
-    let saved = docker
-        .exec_stream(&container, &command)
-        .await
-        .map_err(|e| exec_error("cannot start docker save in the workspace container", e))?;
-    let stdout: ByteStream = saved.stdout.boxed();
-    let imported = docker.import_image_stream(stdout).await;
-    // `stdout` is gone now: read to its end, or dropped. Both end the command.
-    if let Err(err) = imported {
-        let detail = match tokio::time::timeout(SAVE_END_WAIT, saved.end).await {
-            Ok(Ok(end)) if end.exit_code != Some(0) => {
-                format!("; docker save: {}", describe_end(&end))
-            }
-            _ => String::new(),
-        };
-        return Err(match host_error("the load into the host failed", err) {
-            LoadError::Failed(text) => LoadError::Failed(format!("{text}{detail}")),
-            other => other,
-        });
+    let mut host_ids: Vec<(String, String)> = Vec::with_capacity(unique.len());
+    for id in &unique {
+        let host_id = copy_one(docker, &container, id).await?;
+        host_ids.push((id.clone(), host_id));
     }
-    let end = saved
-        .end
-        .await
-        .map_err(|e| LoadError::Failed(format!("the stream of docker save broke: {e}")))?;
-    if end.exit_code != Some(0) {
-        return Err(LoadError::Failed(format!(
-            "docker save failed in the workspace container ({})",
-            describe_end(&end)
-        )));
-    }
+    let host_id_of = |id: &String| {
+        host_ids
+            .iter()
+            .find(|(from, _)| from == id)
+            .map(|(_, to)| to.clone())
+            .expect("each ID was copied")
+    };
+    let ids: Vec<String> = ids.iter().map(host_id_of).collect();
 
     for (name, id) in names.iter().zip(&ids) {
         match docker.inspect_image(id).await {
             Ok(Some(_)) => {}
             Ok(None) => {
                 return Err(LoadError::Failed(format!(
-                    "the archive did not contain the image of {}",
+                    "the host did not keep the loaded image of {}",
                     name.full
                 )));
             }
@@ -365,6 +348,59 @@ pub async fn load_images(
         .zip(ids)
         .map(|(n, id)| LoadedImage { name: n.full, id })
         .collect())
+}
+
+/// Save one image (by its ID in the workspace daemon), load it into the host, and return the
+/// ID that the host reports for it. The answer must have exactly one image ID.
+async fn copy_one(docker: &dyn DockerApi, container: &str, id: &str) -> Result<String, LoadError> {
+    let command: Vec<String> = ["docker", "image", "save", "--", id]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let saved = docker
+        .exec_stream(container, &command)
+        .await
+        .map_err(|e| exec_error("cannot start docker save in the workspace container", e))?;
+    let stdout: ByteStream = saved.stdout.boxed();
+    let imported = docker.import_image_stream(stdout).await;
+    // `stdout` is gone now: read to its end, or dropped. Both end the command.
+    let reported = match imported {
+        Ok(reported) => reported,
+        Err(err) => {
+            let detail = match tokio::time::timeout(SAVE_END_WAIT, saved.end).await {
+                Ok(Ok(end)) if end.exit_code != Some(0) => {
+                    format!("; docker save: {}", describe_end(&end))
+                }
+                _ => String::new(),
+            };
+            return Err(match host_error("the load into the host failed", err) {
+                LoadError::Failed(text) => LoadError::Failed(format!("{text}{detail}")),
+                other => other,
+            });
+        }
+    };
+    let end = saved
+        .end
+        .await
+        .map_err(|e| LoadError::Failed(format!("the stream of docker save broke: {e}")))?;
+    if end.exit_code != Some(0) {
+        return Err(LoadError::Failed(format!(
+            "docker save failed in the workspace container ({})",
+            describe_end(&end)
+        )));
+    }
+    match reported.as_slice() {
+        [host_id] if host_id.starts_with("sha256:") && !host_id.contains(char::is_whitespace) => {
+            Ok(host_id.clone())
+        }
+        [] => Err(LoadError::Failed(format!(
+            "the host Docker did not report an image ID for the loaded image {id} \
+             (the answer of the load has no \"Loaded image ID\" line)"
+        ))),
+        other => Err(LoadError::Failed(format!(
+            "the host Docker reported an unexpected answer for the loaded image {id}: {other:?}"
+        ))),
+    }
 }
 
 #[cfg(test)]
